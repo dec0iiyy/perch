@@ -377,7 +377,7 @@ unsafe extern "C" {
 fn ns_per_tick() -> f64 {
     let mut info = MachTimebaseInfo::default();
     // SAFETY: `info` matches `mach_timebase_info_data_t` and is valid for writes.
-    let rc = unsafe { mach_timebase_info(&mut info) };
+    let rc = unsafe { mach_timebase_info(&raw mut info) };
     if rc == 0 && info.denom != 0 {
         f64::from(info.numer) / f64::from(info.denom)
     } else {

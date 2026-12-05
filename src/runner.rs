@@ -1,10 +1,10 @@
 //! Plays the bird's frames with Core Animation on a bare sublayer of the status bar button.
 //!
-//! On macOS 26+ every change to `NSStatusBarButton.image` (or any NSView in it) makes AppKit
+//! On macOS 26+ every change to `NSStatusBarButton.image` (or any `NSView` in it) makes AppKit
 //! snapshot the item for the menu bar: ~0.8 % CPU per frame per second. A keyframe animation on
 //! a raw `CALayer` is played by the render server and never triggers that snapshot, so frames
 //! cost our process nothing; changing the speed is one small commit. Technique from RunCat Neo
-//! (Apache-2.0, github.com/runcat-dev/RunCatNeo).
+//! (Apache-2.0, <https://github.com/runcat-dev/RunCatNeo>).
 //!
 //! Trade-off: the layer animates only on the display the menu bar is active on; replicas of the
 //! item on other displays show the button's own (empty) image.

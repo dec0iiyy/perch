@@ -19,9 +19,9 @@ const VALUE_TAB: f64 = 250.0;
 const NAME_SIZE: f64 = 13.0;
 const DETAIL_SIZE: f64 = 11.0;
 /// Side of an icon beside a row.
-pub const ICON_SIZE: f64 = 16.0;
+const ICON_SIZE: f64 = 16.0;
 /// Samples kept for a sparkline.
-pub const HISTORY: usize = 20;
+const HISTORY: usize = 20;
 const SPARKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 type Attrs = Retained<NSDictionary<NSString, AnyObject>>;

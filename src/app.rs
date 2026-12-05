@@ -186,7 +186,9 @@ impl State {
             let header = header(mtm, list.show().title());
             menu.addItem(&header);
             let items: Vec<_> = (0..TOP_ROWS).map(|row| process_row(mtm, list, row)).collect();
-            items.iter().for_each(|it| menu.addItem(it));
+            for it in &items {
+                menu.addItem(it);
+            }
             Rows {
                 header,
                 items,
@@ -578,7 +580,7 @@ fn display_asleep() -> bool {
 }
 
 fn set_targets(menu: &NSMenu, target: &AnyObject) {
-    for it in menu.itemArray().iter() {
+    for it in &menu.itemArray() {
         if it.action().is_some() {
             // SAFETY: the target is the app delegate, alive for the whole process.
             unsafe { it.setTarget(Some(target)) };

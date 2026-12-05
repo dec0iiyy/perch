@@ -228,7 +228,7 @@ impl Bird {
     }
 }
 
-/// Debug helper: writes every frame as PNG into `dir` (perched.png, flap_0.png..),
+/// Debug helper: writes every frame as PNG into `dir` (`perched.png`, `flap_0.png`..),
 /// plus sheet.png: all frames side by side, scaled ~8x, black on a white background,
 /// so a human can eyeball the art.
 ///

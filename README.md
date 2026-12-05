@@ -12,9 +12,11 @@ Apple Silicon only. Built and tested on macOS 26/27.
   the kernel's memory pressure, not by how full RAM looks.
 - **Click for details:** CPU per core cluster with frequencies, GPU, power split (CPU, GPU,
   ANE), memory, pressure and swap, temperatures and fans, network, disk, battery, uptime.
-- **Top CPU / Top memory:** processes grouped by app, so 30 browser helpers are one row. Each
-  row has Quit and Force Quit.
-- **Animation:** Smooth, Light or Off. Launch at login.
+  CPU, GPU, power and memory carry a sparkline of the last samples.
+- **Top CPU / Top memory:** processes grouped by app, with app icons, so 30 browser helpers
+  are one row. Each row has Quit and Force Quit. A list holds still while the pointer is on it.
+- **Settings** (in the menu): pick what the menu bar and the dropdown show, how lively the bird
+  is (Smooth, Calm, Still), and Launch at Login. Choices are kept in `NSUserDefaults`.
 
 ## Why it's light
 

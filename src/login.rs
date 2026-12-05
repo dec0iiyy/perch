@@ -1,8 +1,8 @@
-//! Launch at login through SMAppService; works only from an .app bundle.
+//! Launch at login through `SMAppService`; works only from an .app bundle.
 
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-/// Whether we run from inside an .app bundle, where SMAppService can register us.
+/// Whether we run from inside an .app bundle, where `SMAppService` can register us.
 pub fn is_bundled() -> bool {
     std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
 }
