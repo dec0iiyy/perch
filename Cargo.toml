@@ -9,7 +9,6 @@ repository = "https://github.com/dec0iiyy/perch"
 [dependencies]
 block2 = "0.6"
 libc = "0.2"
-macmon = { version = "0.12", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std", "block2", "libc", "objc2-core-foundation",
@@ -26,7 +25,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CABase", "CALayer", "CAAnimation", "CAMediaTiming", "CATransaction"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-service-management = "0.3"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }

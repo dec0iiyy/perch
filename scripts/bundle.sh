@@ -8,8 +8,10 @@ cargo build --release
 app=target/perch.app
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/perch "$app/Contents/MacOS/perch"
+# Apache-2.0 and the MIT notice of the code ported from macmon travel with the binary.
+cp LICENSE NOTICE "$app/Contents/Resources/"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

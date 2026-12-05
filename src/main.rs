@@ -9,6 +9,7 @@ mod login;
 mod phoenix;
 mod procs;
 mod runner;
+mod sampler;
 mod settings;
 mod skin;
 mod style;
@@ -37,6 +38,10 @@ fn main() {
         Some("--phoenix-frames") => {
             let dir = args.next().unwrap_or_else(|| ".".to_owned());
             phoenix::dump_frames(Path::new(&dir)).expect("write the phoenix frames");
+            return;
+        }
+        Some("--soak") => {
+            sampler::soak(args.next().and_then(|n| n.parse().ok()).unwrap_or(10_000));
             return;
         }
         Some("--check-skin") => {

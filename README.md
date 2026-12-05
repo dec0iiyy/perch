@@ -94,16 +94,18 @@ A monitor shouldn't be the thing it reports on.
   second. perch hands the frames to Core Animation once, as a keyframe animation on a bare
   `CALayer`. The render server plays them, and perch uses about **0.7 % CPU in total** while
   the bird flaps at 12 fps.
-- **Sampling is cheap.** Hardware metrics come from [macmon](https://github.com/vladkens/macmon)
-  and need no sudo. They refresh every 2 s while the menu is closed and every second while it
-  is open. Processes are sampled only while the menu is open.
+- **Sampling is cheap.** perch reads the hardware itself, through IOReport, the SMC and sysctl,
+  with no sudo. Everything that can be found once is found at launch, so a sample takes about
+  8 ms and allocates nothing: memory stays flat however long perch runs. Metrics refresh every
+  2 s while the menu is closed and every second while it is open; the temperature sensors are
+  read a third at a time, and processes only while the menu is open.
 - **Other displays aren't left empty.** The animation plays only on the display whose menu bar
   is active, so the button also holds a still picture for the others; on the active display a
   layer with a source-out Core Image filter cuts it out under the animation.
 - **Nothing is redrawn for nothing.** The label is redrawn only when its text changes, and the
   bird's item has a fixed width.
 - **Plain AppKit** through [objc2](https://github.com/madsmtm/objc2): no event-loop framework,
-  no web view, no threads of its own. The release binary is about 680 KB.
+  no web view, no threads of its own. The release binary is about 610 KB.
 
 ## Custom skins
 
@@ -175,6 +177,7 @@ characters' frames as PNGs; `perch --check-skin <dir>` checks a custom skin. `sc
 
 - The two-line label idea comes from [featherbar](https://github.com/nim444/featherbar) (Apache-2.0).
 - The layer-animation technique comes from [RunCat Neo](https://github.com/runcat-dev/RunCatNeo) (Apache-2.0).
+- The hardware sampler is ported from [macmon](https://github.com/vladkens/macmon) (MIT, see [NOTICE](NOTICE)): which IOReport channels and SMC keys to read, and the CLPC energy table.
 
 ## License
 

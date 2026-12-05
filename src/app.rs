@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use macmon::{Metrics, Sampler};
+use crate::sampler::{Metrics, Sampler, Scope};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -93,7 +93,7 @@ struct History {
 }
 
 pub struct State {
-    sampler: Option<Sampler>,
+    sampler: Sampler,
     /// Last CPU load, 0.0..=1.0; drives the flapping speed.
     cpu: f64,
     bird: Bird,
@@ -318,9 +318,7 @@ impl State {
         stats_item.setMenu(Some(&menu));
         bird_item.setMenu(Some(&menu));
 
-        let sampler = Sampler::new()
-            .map_err(|e| eprintln!("perch: no hardware metrics: {e}"))
-            .ok();
+        let sampler = Sampler::new();
         let mut bird = Bird::new(mtm);
         let mut phoenix = phoenix::skin(mtm);
         let button = bird_item.button(mtm).expect("a fresh status item has a button");
@@ -644,7 +642,7 @@ fn detail(show: Show, m: &Metrics) -> (String, Option<String>) {
     match show {
         Show::Cpu => {
             let tiers: Vec<String> = m
-                .cpu_tiers
+                .cpu_tiers()
                 .iter()
                 .map(|t| format!("{} {:.0}% · {}", t.label, pct(t.active_ratio), fmt::ghz(t.freq_mhz)))
                 .collect();
@@ -678,8 +676,8 @@ fn detail(show: Show, m: &Metrics) -> (String, Option<String>) {
         }
         Show::Temp => {
             let mut parts = vec![format!("GPU {}", temp(m.temp.gpu_temp_avg))];
-            if !m.fans.is_empty() {
-                let fans: Vec<String> = m.fans.iter().map(|f| format!("{} rpm", f.rpm)).collect();
+            if !m.fans().is_empty() {
+                let fans: Vec<String> = m.fans().iter().map(|rpm| format!("{rpm} rpm")).collect();
                 parts.push(format!("fans {}", fans.join(", ")));
             }
             (temp(m.temp.cpu_temp_avg), Some(parts.join(" · ")))
@@ -929,14 +927,12 @@ impl Delegate {
         let mtm = self.mtm();
         {
             let mut st = self.ivars().borrow_mut();
-            let metrics = st.sampler.as_mut().and_then(|s| s.get_metrics_now().ok());
-            let mut redrawn = false;
-            if let Some(m) = metrics {
-                st.show_metrics(mtm, &m);
-                st.mood = mood(&m, &st.settings, st.mood);
-                let mood = st.mood;
-                redrawn = st.bird.set_mood(mood) && st.settings.skin == Skin::Bird;
-            }
+            let scope = if st.menu_open { Scope::Menu } else { Scope::Bar };
+            let m = st.sampler.sample(scope);
+            st.show_metrics(mtm, &m);
+            st.mood = mood(&m, &st.settings, st.mood);
+            let mood = st.mood;
+            let mut redrawn = st.bird.set_mood(mood) && st.settings.skin == Skin::Bird;
             if st.menu_open {
                 st.show_processes();
             }
