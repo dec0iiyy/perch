@@ -110,50 +110,96 @@ const FLAP_CYCLE: [FlapPose; 8] = [
 const IDLE_THRESHOLD: f64 = 0.04;
 /// Frame interval at the slowest flapping speed, just above idle.
 const SLOWEST_INTERVAL: f64 = 0.25;
-/// Frame interval the curve approaches under full load.
-const FASTEST_INTERVAL: f64 = 0.035;
+/// Frame interval the curve approaches under full load: ~12 fps. On macOS 26 every frame costs
+/// a status-item snapshot sent to the menu bar (~0.7 % CPU per frame per second), so the cap is
+/// what keeps a busy Mac from paying for its own monitor.
+const FASTEST_INTERVAL: f64 = 0.08;
 /// Load at which [`SLOWEST_INTERVAL`] applies exactly.
 const SLOW_LOAD: f64 = 0.05;
-/// Decay rate of the interval curve: ~0.1 s at 20 % load, within 1 ms of the floor at 70 %.
-const SPEEDUP: f64 = 8.0;
+/// Decay rate of the interval curve: ~0.15 s at 20 % load, ~0.1 s at 40 %, near the floor at 70 %.
+const SPEEDUP: f64 = 6.0;
 
 /// Scale of the debug contact sheet written by [`dump_frames`].
 const SHEET_SCALE: f64 = 8.0;
 /// Gap between frames on the contact sheet, in unscaled points.
 const SHEET_GAP: f64 = 2.0;
 
-/// Pre-rendered bird frames for the status item.
+/// Color the bird is drawn in, matching the menu bar it sits on.
+///
+/// Frames are plain images in a fixed color, not template images: AppKit re-tints a template on
+/// every snapshot, which made each frame ~30 % more expensive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    /// Black, for a light menu bar.
+    Dark,
+    /// White, for a dark menu bar.
+    Light,
+}
+
+impl Ink {
+    fn color(self) -> Retained<NSColor> {
+        match self {
+            Self::Dark => NSColor::blackColor(),
+            Self::Light => NSColor::whiteColor(),
+        }
+    }
+}
+
+/// One full set of frames in one ink.
 #[derive(Debug)]
-pub struct Bird {
+struct Frames {
     perched: Retained<NSImage>,
     flaps: Vec<Retained<NSImage>>,
+}
+
+impl Frames {
+    fn new(ink: Ink) -> Self {
+        let color = ink.color();
+        let flaps = FLAP_CYCLE
+            .iter()
+            .map(|&pose| render(&color, || draw_flying(pose)))
+            .collect();
+        Self { perched: render(&color, draw_perched), flaps }
+    }
+}
+
+/// Pre-rendered bird frames for the status item, in both inks.
+#[derive(Debug)]
+pub struct Bird {
+    dark: Frames,
+    light: Frames,
+    ink: Ink,
     next: usize,
 }
 
 impl Bird {
-    /// Pre-renders every frame. Main thread only.
+    /// Pre-renders every frame in both inks. Main thread only.
     pub fn new(_mtm: MainThreadMarker) -> Self {
-        let flaps = FLAP_CYCLE
-            .iter()
-            .map(|&pose| render(|| draw_flying(pose)))
-            .collect();
-        Self {
-            perched: render(draw_perched),
-            flaps,
-            next: 0,
+        Self { dark: Frames::new(Ink::Dark), light: Frames::new(Ink::Light), ink: Ink::Dark, next: 0 }
+    }
+
+    fn frames_ref(&self) -> &Frames {
+        match self.ink {
+            Ink::Dark => &self.dark,
+            Ink::Light => &self.light,
         }
+    }
+
+    /// Switches the ink; returns whether it changed.
+    pub fn set_ink(&mut self, ink: Ink) -> bool {
+        std::mem::replace(&mut self.ink, ink) != ink
     }
 
     /// Idle pose: perched on a branch, wings folded.
     pub fn perched(&self) -> &NSImage {
-        &self.perched
+        &self.frames_ref().perched
     }
 
     /// Advances the flap cycle and returns the frame to show.
     pub fn next_frame(&mut self) -> &NSImage {
-        let frame = &self.flaps[self.next];
-        self.next = (self.next + 1) % self.flaps.len();
-        frame
+        let index = self.next;
+        self.next = (self.next + 1) % FLAP_CYCLE.len();
+        &self.frames_ref().flaps[index]
     }
 
     /// How long each flap frame should stay for a CPU load ratio in 0.0..=1.0;
@@ -172,7 +218,8 @@ impl Bird {
 
     /// Every frame in display order: perched first, then the flap cycle.
     fn frames(&self) -> impl Iterator<Item = &NSImage> {
-        std::iter::once(&*self.perched).chain(self.flaps.iter().map(|image| &**image))
+        let set = self.frames_ref();
+        std::iter::once(&*set.perched).chain(set.flaps.iter().map(|image| &**image))
     }
 }
 
@@ -194,7 +241,7 @@ pub fn dump_frames(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
 
     fs::write(dir.join("perched.png"), png_bytes(bird.perched())?)?;
-    for (index, frame) in bird.flaps.iter().enumerate() {
+    for (index, frame) in bird.frames_ref().flaps.iter().enumerate() {
         fs::write(dir.join(format!("flap_{index}.png")), png_bytes(frame)?)?;
     }
     fs::write(dir.join("sheet.png"), png_bytes(&contact_sheet(&bird))?)
@@ -237,15 +284,14 @@ fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
     Ok(png.to_vec())
 }
 
-/// Renders `draw` into a new template image of the canvas size.
-fn render(draw: impl FnOnce()) -> Retained<NSImage> {
+/// Renders `draw` in `color` into a new image of the canvas size.
+fn render(color: &NSColor, draw: impl FnOnce()) -> Retained<NSImage> {
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(CANVAS_WIDTH, CANVAS_HEIGHT));
     with_focus(&image, || {
-        NSColor::blackColor().setFill();
-        NSColor::blackColor().setStroke();
+        color.setFill();
+        color.setStroke();
         draw();
     });
-    image.setTemplate(std::env::var_os("PERCH_NOTEMPLATE").is_none());
     image
 }
 

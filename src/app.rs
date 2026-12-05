@@ -9,13 +9,16 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSMenuItem,
+    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
+use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_foundation::{
+    NSArray,
     NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 
-use crate::bird::Bird;
+use crate::bird::{Bird, Ink};
 use crate::label::{Label, Level, Seg, menu_line};
 use crate::procs::{self, Group, Procs};
 use crate::{fmt, login};
@@ -149,8 +152,9 @@ impl State {
         bird_item.setMenu(Some(&menu));
 
         let sampler = Sampler::new().map_err(|e| eprintln!("perch: no hardware metrics: {e}")).ok();
-        let bird = Bird::new(mtm);
+        let mut bird = Bird::new(mtm);
         if let Some(button) = bird_item.button(mtm) {
+            bird.set_ink(ink_for(&button));
             button.setImage(Some(bird.perched()));
         }
 
@@ -311,6 +315,20 @@ fn info_lines(m: &Metrics) -> [String; INFO_LINES] {
     ]
 }
 
+/// Ink that reads on the menu bar `button` sits on.
+fn ink_for(button: &NSStatusBarButton) -> Ink {
+    // SAFETY: the appearance name statics are immutable AppKit constants.
+    let names = unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
+    let best = button.effectiveAppearance().bestMatchFromAppearancesWithNames(&names);
+    // SAFETY: as above.
+    let dark = unsafe { NSAppearanceNameDarkAqua };
+    if best.is_some_and(|name| &*name == dark) { Ink::Light } else { Ink::Dark }
+}
+
+fn display_asleep() -> bool {
+    CGDisplayIsAsleep(CGMainDisplayID())
+}
+
 fn set_targets(menu: &NSMenu, target: &AnyObject) {
     for it in menu.itemArray().iter() {
         if it.action().is_some() {
@@ -449,6 +467,13 @@ impl Delegate {
             if st.menu_open {
                 st.show_processes();
             }
+            // Follow light/dark menu bar changes (wallpaper, appearance switch).
+            if let Some(button) = st.bird_item.button(mtm)
+                && st.bird.set_ink(ink_for(&button))
+                && st.anim.is_none()
+            {
+                button.setImage(Some(st.bird.perched()));
+            }
         }
         self.retime_flaps();
     }
@@ -456,7 +481,8 @@ impl Delegate {
     /// Starts, stops or re-paces the flap animation for the current CPU load.
     fn retime_flaps(&self) {
         let mut st = self.ivars().borrow_mut();
-        let want = std::env::var("PERCH_FPS").ok().and_then(|f| f.parse::<f64>().ok()).map(|f| Duration::from_secs_f64(1.0 / f)).or_else(|| Bird::frame_interval(st.cpu)).filter(|_| std::env::var_os("PERCH_STILL").is_none());
+        // Nobody sees the bird while the display sleeps: don't pay for frames then.
+        let want = Bird::frame_interval(st.cpu).filter(|_| !display_asleep());
         let current = st.anim.as_ref().map(|(_, d)| *d);
         match (want, current) {
             (None, None) => {}
