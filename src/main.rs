@@ -7,6 +7,7 @@ mod fmt;
 mod label;
 mod login;
 mod procs;
+mod runner;
 
 use std::path::Path;
 

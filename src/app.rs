@@ -18,7 +18,8 @@ use objc2_foundation::{
     NSObject, NSObjectProtocol, NSRunLoop, NSUserDefaults, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 
-use crate::bird::{Bird, Ink};
+use crate::bird::{BIRD_SIZE, Bird, Ink};
+use crate::runner::Runner;
 use crate::label::{Label, Level, Line, Seg};
 use crate::procs::{self, Group, Procs};
 use crate::{fmt, login};
@@ -37,8 +38,8 @@ const NAME_MAX: usize = 32;
 const RETIME_SLACK: f64 = 0.15;
 const ACTIVITY_MONITOR: &str = "/System/Applications/Utilities/Activity Monitor.app";
 
-/// How lively the bird is. On macOS 26 every frame costs ~0.7 % CPU (the menu bar snapshots
-/// the status item), so the cap on frames per second is the whole price.
+/// How lively the bird is. Frames are played by Core Animation (see `runner`), so this is taste,
+/// not a CPU budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Motion {
     Smooth = 0,
@@ -74,9 +75,8 @@ impl Motion {
     fn load() -> Self {
         let defaults = NSUserDefaults::standardUserDefaults();
         let key = NSString::from_str(Self::KEY);
-        // Unset reads as 0 (Smooth); store Light as the default instead.
         if defaults.objectForKey(&key).is_none() {
-            return Self::Light;
+            return Self::Smooth;
         }
         Self::from_tag(defaults.integerForKey(&key))
     }
@@ -128,8 +128,9 @@ pub struct State {
     procs: Procs,
     menu_open: bool,
     ticks: u64,
-    /// Running flap timer and its frame time; None while perched.
-    anim: Option<(Retained<NSTimer>, Duration)>,
+        runner: Runner,
+    /// Frame time the bird flaps at; None while perched.
+    flapping: Option<Duration>,
 }
 
 fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>) -> Retained<NSMenuItem> {
@@ -221,10 +222,10 @@ impl State {
 
         let sampler = Sampler::new().map_err(|e| eprintln!("perch: no hardware metrics: {e}")).ok();
         let mut bird = Bird::new(mtm);
-        if let Some(button) = bird_item.button(mtm) {
-            bird.set_ink(ink_for(&button));
-            button.setImage(Some(bird.perched()));
-        }
+        let button = bird_item.button(mtm).expect("a fresh status item has a button");
+        bird.set_ink(ink_for(&button));
+        let runner = Runner::new(&button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
+        runner.show_still(bird.perched());
 
         Self {
             sampler,
@@ -243,7 +244,8 @@ impl State {
             procs: Procs::new(),
             menu_open: false,
             ticks: 0,
-            anim: None,
+            runner,
+            flapping: None,
         }
     }
 
@@ -449,16 +451,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(flap:))]
-        fn flap(&self, _timer: &NSTimer) {
-            let mut st = self.ivars().borrow_mut();
-            let State { bird, bird_item, .. } = &mut *st;
-            let frame = bird.next_frame();
-            if let Some(button) = bird_item.button(self.mtm()) {
-                button.setImage(Some(frame));
-            }
-        }
-
         #[unsafe(method(quitGroup:))]
         fn quit_group(&self, sender: &NSMenuItem) {
             if let Some(group) = self.group_for(sender) {
@@ -569,9 +561,11 @@ impl Delegate {
             // Follow light/dark menu bar changes (wallpaper, appearance switch).
             if let Some(button) = st.bird_item.button(mtm)
                 && st.bird.set_ink(ink_for(&button))
-                && st.anim.is_none()
             {
-                button.setImage(Some(st.bird.perched()));
+                match st.flapping {
+                    Some(frame) => st.runner.play(st.bird.flaps(), 1.0 / frame.as_secs_f64()),
+                    None => st.runner.show_still(st.bird.perched()),
+                }
             }
         }
         self.retime_flaps();
@@ -580,30 +574,20 @@ impl Delegate {
     /// Starts, stops or re-paces the flap animation for the current CPU load.
     fn retime_flaps(&self) {
         let mut st = self.ivars().borrow_mut();
-        // Nobody sees the bird while the display sleeps: don't pay for frames then.
+        // Nobody sees the bird while the display sleeps.
         let want = match st.motion.min_interval() {
             Some(floor) if !display_asleep() => Bird::frame_interval(st.cpu).map(|d| d.max(floor)),
             _ => None,
         };
-        let current = st.anim.as_ref().map(|(_, d)| *d);
-        match (want, current) {
+        let fps = |d: Duration| 1.0 / d.as_secs_f64();
+        match (want, st.flapping) {
             (None, None) => {}
-            (None, Some(_)) => {
-                if let Some((timer, _)) = st.anim.take() {
-                    timer.invalidate();
-                }
-                if let Some(button) = st.bird_item.button(self.mtm()) {
-                    button.setImage(Some(st.bird.perched()));
-                }
-            }
-            (Some(want), Some(cur)) if (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK => {}
-            (Some(want), _) => {
-                if let Some((timer, _)) = st.anim.take() {
-                    timer.invalidate();
-                }
-                st.anim = Some((self.repeat(want.as_secs_f64(), sel!(flap:)), want));
-            }
+            (None, Some(_)) => st.runner.show_still(st.bird.perched()),
+            (Some(want), None) => st.runner.play(st.bird.flaps(), fps(want)),
+            (Some(want), Some(cur)) if (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK => return,
+            (Some(want), Some(_)) => st.runner.set_fps(fps(want)),
         }
+        st.flapping = want;
     }
 
     fn group_for(&self, sender: &NSMenuItem) -> Option<Group> {

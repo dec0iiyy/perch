@@ -19,6 +19,8 @@ use objc2_foundation::{NSAffineTransform, NSDictionary, NSPoint, NSRect, NSSize}
 
 /// Image width in points.
 const CANVAS_WIDTH: f64 = 24.0;
+/// Size of every frame in points, width × height.
+pub const BIRD_SIZE: (f64, f64) = (CANVAS_WIDTH, CANVAS_HEIGHT);
 /// Image height in points; the menu bar is 22 pt high, so this leaves a little air.
 const CANVAS_HEIGHT: f64 = 18.0;
 
@@ -169,13 +171,12 @@ pub struct Bird {
     dark: Frames,
     light: Frames,
     ink: Ink,
-    next: usize,
 }
 
 impl Bird {
     /// Pre-renders every frame in both inks. Main thread only.
     pub fn new(_mtm: MainThreadMarker) -> Self {
-        Self { dark: Frames::new(Ink::Dark), light: Frames::new(Ink::Light), ink: Ink::Dark, next: 0 }
+        Self { dark: Frames::new(Ink::Dark), light: Frames::new(Ink::Light), ink: Ink::Dark }
     }
 
     fn frames_ref(&self) -> &Frames {
@@ -195,11 +196,9 @@ impl Bird {
         &self.frames_ref().perched
     }
 
-    /// Advances the flap cycle and returns the frame to show.
-    pub fn next_frame(&mut self) -> &NSImage {
-        let index = self.next;
-        self.next = (self.next + 1) % FLAP_CYCLE.len();
-        &self.frames_ref().flaps[index]
+    /// The flap cycle in the current ink, in playing order.
+    pub fn flaps(&self) -> &[Retained<NSImage>] {
+        &self.frames_ref().flaps
     }
 
     /// How long each flap frame should stay for a CPU load ratio in 0.0..=1.0;
