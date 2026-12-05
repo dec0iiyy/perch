@@ -16,18 +16,19 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSAffineTransform", "objc2-quartz-core", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep",
     "NSButton", "NSCell", "NSColor", "NSControl", "NSFont", "NSFontDescriptor", "NSGraphics",
     "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSParagraphStyle", "NSResponder", "NSText",
-    "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing",
+    "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSTextAttachment",
     "NSView", "NSWorkspace",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "block2", "objc2-core-foundation",
     "NSAffineTransform", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError",
-    "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer", "NSURL", "NSUserDefaults",
+    "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer", "NSKeyValueCoding", "NSURL", "NSUserDefaults",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CABase", "CALayer", "CAAnimation", "CAMediaTiming", "CATransaction"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-service-management = "0.3"
+objc2-core-image = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CIFilter", "CIImage", "CIColor"] }
 
 [profile.release]
 lto = true

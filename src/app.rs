@@ -9,16 +9,16 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControlStateValueOff,
-    NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSRunningApplication, NSStatusBar,
-    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor,
+    NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSRunningApplication,
+    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_foundation::{
     NSArray, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 
-use crate::bird::{BIRD_SIZE, Bird, Ink};
+use crate::bird::{BIRD_SIZE, Bird, Ink, Mood};
 use crate::label::{Label, Level, Line, Seg};
 use crate::procs::{self, Group, Procs};
 use crate::runner::Runner;
@@ -107,6 +107,7 @@ pub struct State {
     runner: Runner,
     /// Frame time the bird flaps at; None while perched.
     flapping: Option<Duration>,
+    mood: Mood,
 }
 
 fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>) -> Retained<NSMenuItem> {
@@ -175,7 +176,7 @@ impl State {
             .into_iter()
             .map(|show| {
                 let it = with_symbol(item(mtm, "", None), show.symbol());
-                it.setAttributedTitle(Some(&style.row(show.title(), "…", "", None)));
+                it.setAttributedTitle(Some(&style.row(show.title(), "…", None, None)));
                 menu.addItem(&it);
                 (show, it)
             })
@@ -201,8 +202,11 @@ impl State {
         // Settings: everything the user can switch, one click away.
         let settings_menu = submenu(mtm);
         let mut show_items = Vec::new();
-        let mut toggles = |title: &str, shows: &[Show]| {
-            settings_menu.addItem(&header(mtm, title));
+        let mut toggles = |title: Option<&str>, shows: &[Show]| {
+            match title {
+                Some(title) => settings_menu.addItem(&header(mtm, title)),
+                None => settings_menu.addItem(&NSMenuItem::separatorItem(mtm)),
+            }
             for &show in shows {
                 let it = with_symbol(item(mtm, show.title(), Some(sel!(toggleShow:))), show.symbol());
                 it.setTag(show.tag());
@@ -210,10 +214,12 @@ impl State {
                 show_items.push(it);
             }
         };
-        toggles("Menu Bar", &Show::BAR);
-        toggles("Details", &Show::DETAILS);
-        toggles("Lists", &Show::LISTS);
-        settings_menu.addItem(&header(mtm, "Bird"));
+        toggles(Some("Menu Bar"), &[Show::BarNumbers]);
+        toggles(None, &Show::BAR);
+        toggles(None, &Show::BAR_LOOK);
+        toggles(Some("Details"), &Show::DETAILS);
+        toggles(Some("Lists"), &Show::LISTS);
+        toggles(Some("Bird"), &[Show::Moods]);
         let motion_items: Vec<_> = Motion::ALL
             .into_iter()
             .map(|m| {
@@ -255,8 +261,9 @@ impl State {
         let mut bird = Bird::new(mtm);
         let button = bird_item.button(mtm).expect("a fresh status item has a button");
         bird.set_ink(ink_for(&button));
-        let runner = Runner::new(&button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
+        let runner = Runner::new(button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
         runner.show_still(bird.perched());
+        runner.set_fallback(bird.perched());
 
         let state = Self {
             sampler,
@@ -281,6 +288,7 @@ impl State {
             ticks: 0,
             runner,
             flapping: None,
+            mood: Mood::Calm,
         };
         state.apply_visibility();
         state
@@ -288,9 +296,13 @@ impl State {
 
     /// Ticks in the Settings submenu match the current choices.
     fn sync_settings(&self) {
+        let numbers = self.settings.shows(Show::BarNumbers);
         for it in &self.show_items {
-            let on = Show::from_tag(it.tag()).is_some_and(|s| self.settings.shows(s));
-            it.setState(on_off(on));
+            let Some(show) = Show::from_tag(it.tag()) else { continue };
+            it.setState(on_off(self.settings.shows(show)));
+            // The bar's own switches mean nothing while the numbers are off.
+            let bar_part = Show::BAR.contains(&show) || Show::BAR_LOOK.contains(&show);
+            it.setEnabled(numbers || !bar_part);
         }
         for it in &self.motion_items {
             it.setState(on_off(Motion::from_tag(it.tag()) == self.settings.motion));
@@ -310,8 +322,7 @@ impl State {
                 rows.items.iter().for_each(|it| it.setHidden(true));
             }
         }
-        let any_bar = Show::BAR.into_iter().any(|s| self.settings.shows(s));
-        self.stats_item.setVisible(any_bar);
+        self.stats_item.setVisible(self.settings.shows_numbers());
     }
 
     fn rows(&self, list: List) -> &Rows {
@@ -338,8 +349,13 @@ impl State {
             for (show, it) in &self.details {
                 if self.settings.shows(*show) {
                     let (value, detail) = detail(*show, m);
-                    let spark = self.history.spark(*show);
-                    it.setAttributedTitle(Some(&self.style.row(show.title(), &value, &spark, detail.as_deref())));
+                    let chart = self.history.chart(*show);
+                    it.setAttributedTitle(Some(&self.style.row(
+                        show.title(),
+                        &value,
+                        chart.as_deref(),
+                        detail.as_deref(),
+                    )));
                 }
             }
         }
@@ -378,7 +394,7 @@ impl Rows {
             match groups.get(i) {
                 Some(g) => {
                     let name = fmt::clip(&g.name, NAME_MAX);
-                    it.setAttributedTitle(Some(&style.row(&name, &value(g), "", None)));
+                    it.setAttributedTitle(Some(&style.row(&name, &value(g), None, None)));
                     it.setImage(icon_for(icons, g));
                     it.setHidden(false);
                 }
@@ -390,14 +406,17 @@ impl Rows {
 }
 
 impl History {
-    /// Sparkline for a detail row, empty for rows without one.
-    fn spark(&self, show: Show) -> String {
+    /// Chart for a detail row, None for rows without one.
+    fn chart(&self, show: Show) -> Option<Retained<NSImage>> {
         match show {
-            Show::Cpu => style::sparkline(&self.cpu, 1.0),
-            Show::Gpu => style::sparkline(&self.gpu, 1.0),
-            Show::Memory => style::sparkline(&self.memory, 1.0),
-            Show::Power => style::sparkline(&self.power, self.power.iter().copied().fold(1.0, f64::max)),
-            _ => String::new(),
+            Show::Cpu => style::chart(&self.cpu, 1.0, NSColor::systemBlueColor()),
+            Show::Gpu => style::chart(&self.gpu, 1.0, NSColor::systemPurpleColor()),
+            Show::Memory => style::chart(&self.memory, 1.0, NSColor::systemGreenColor()),
+            Show::Power => {
+                let peak = self.power.iter().copied().fold(1.0, f64::max);
+                style::chart(&self.power, peak, NSColor::systemOrangeColor())
+            }
+            _ => None,
         }
     }
 }
@@ -425,10 +444,16 @@ fn memory_ratio(m: &Metrics) -> f64 {
     }
 }
 
-/// The two lines next to the bird: CPU and power on top, memory and temperature below, each
-/// only when switched on.
+/// The numbers next to the bird: CPU, GPU and power on top, memory and temperature below (or all
+/// on one line), each only when switched on.
 fn bar_lines(m: &Metrics, settings: &Settings) -> (Line, Line) {
-    let cpu = f64::from(m.cpu_active_ratio) * 100.0;
+    if !settings.shows(Show::BarNumbers) {
+        return (Line::new(), Line::new());
+    }
+    let pct = |r: f64| r * 100.0;
+    let cpu = pct(f64::from(m.cpu_active_ratio));
+    let gpu = pct(f64::from(m.gpu_active_ratio));
+    let mem = pct(memory_ratio(m));
     let watts = f64::from(power(m));
     let watts_text = if watts < 10.0 {
         format!("{watts:>4.1}W")
@@ -446,37 +471,51 @@ fn bar_lines(m: &Metrics, settings: &Settings) -> (Line, Line) {
         None => Seg::new("   —°", Level::Neutral),
     };
 
-    let line = |first: Option<[Seg; 2]>, second: Option<Seg>| {
-        let mut line: Line = first.into_iter().flatten().collect();
-        if let Some(seg) = second {
-            if !line.is_empty() {
-                line.push(Seg::new(" ", Level::Neutral));
+    let letters = settings.shows(Show::BarLetters);
+    let item = |show: Show, letter: &str, value: Seg| {
+        settings.shows(show).then(|| {
+            let mut segs = Line::new();
+            if letters && !letter.is_empty() {
+                segs.push(Seg::new(letter, Level::Neutral));
             }
-            line.push(seg);
-        }
-        line
+            segs.push(value);
+            segs
+        })
     };
-    let top = line(
-        settings.shows(Show::BarCpu).then(|| {
-            [
-                Seg::new("C", Level::Neutral),
-                Seg::new(format!("{cpu:>4.0}%"), Level::of(cpu, 40.0, 70.0)),
-            ]
-        }),
-        settings
-            .shows(Show::BarPower)
-            .then(|| Seg::new(watts_text, Level::of(watts, 10.0, 20.0))),
-    );
-    let bottom = line(
-        settings.shows(Show::BarMemory).then(|| {
-            [
-                Seg::new("M", Level::Neutral),
-                Seg::new(format!("{:>4.0}%", memory_ratio(m) * 100.0), pressure),
-            ]
-        }),
-        settings.shows(Show::BarTemp).then_some(temp),
-    );
-    (top, bottom)
+    let join = |items: Vec<Option<Line>>, gap: &str| {
+        items
+            .into_iter()
+            .flatten()
+            .filter(|l| !l.is_empty())
+            .reduce(|mut line, next| {
+                line.push(Seg::new(gap, Level::Neutral));
+                line.extend(next);
+                line
+            })
+    };
+    let top = vec![
+        item(
+            Show::BarCpu,
+            "C",
+            Seg::new(format!("{cpu:>4.0}%"), Level::of(cpu, 40.0, 70.0)),
+        ),
+        item(
+            Show::BarGpu,
+            "G",
+            Seg::new(format!("{gpu:>4.0}%"), Level::of(gpu, 40.0, 70.0)),
+        ),
+        item(Show::BarPower, "", Seg::new(watts_text, Level::of(watts, 10.0, 20.0))),
+    ];
+    let bottom = vec![
+        item(Show::BarMemory, "M", Seg::new(format!("{mem:>4.0}%"), pressure)),
+        item(Show::BarTemp, "", temp),
+    ];
+    let (top, bottom) = (join(top, " "), join(bottom, " "));
+    if settings.shows(Show::BarOneLine) {
+        (join(vec![top, bottom], "  ").unwrap_or_default(), Line::new())
+    } else {
+        (top.unwrap_or_default(), bottom.unwrap_or_default())
+    }
 }
 
 /// Whole-system power when macOS reports it, else the chip's.
@@ -568,6 +607,38 @@ fn ink_for(button: &NSStatusBarButton) -> Ink {
     } else {
         Ink::Dark
     }
+}
+
+/// How the bird feels, most urgent first. Heat lets go 5° below where it starts, so the bird
+/// doesn't flicker between two moods around the threshold.
+fn mood(m: &Metrics, settings: &Settings, current: Mood) -> Mood {
+    if !settings.shows(Show::Moods) {
+        return Mood::Calm;
+    }
+    let hot_at = if current == Mood::Hot { 80.0 } else { 85.0 };
+    if m.temp.cpu_temp_avg.is_some_and(|t| t >= hot_at) {
+        Mood::Hot
+    } else if m.memory.pressure_level.is_some_and(|level| level >= 1) {
+        Mood::Ruffled
+    } else if m.battery_charging == Some(true) {
+        Mood::Charging
+    } else if is_night() && m.cpu_active_ratio < 0.04 {
+        Mood::Sleepy
+    } else {
+        Mood::Calm
+    }
+}
+
+/// Between 23:00 and 7:00 local time.
+fn is_night() -> bool {
+    // SAFETY: `time(NULL)` and `localtime_r` with valid pointers to locals.
+    let hour = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&raw const now, &raw mut tm);
+        tm.tm_hour
+    };
+    !(7..23).contains(&hour)
 }
 
 /// Frames per second for a frame time.
@@ -723,16 +794,25 @@ impl Delegate {
         {
             let mut st = self.ivars().borrow_mut();
             let metrics = st.sampler.as_mut().and_then(|s| s.get_metrics_now().ok());
+            let mut mood_changed = false;
             if let Some(m) = metrics {
                 st.show_metrics(mtm, &m);
+                st.mood = mood(&m, &st.settings, st.mood);
+                let mood = st.mood;
+                mood_changed = st.bird.set_mood(mood);
             }
             if st.menu_open {
                 st.show_processes();
             }
+            if mood_changed {
+                st.runner.set_fallback(st.bird.perched());
+            }
             // Follow light/dark menu bar changes (wallpaper, appearance switch).
-            if let Some(button) = st.bird_item.button(mtm)
-                && st.bird.set_ink(ink_for(&button))
-            {
+            let ink_changed = st
+                .bird_item
+                .button(mtm)
+                .is_some_and(|button| st.bird.set_ink(ink_for(&button)));
+            if mood_changed || ink_changed {
                 match st.flapping {
                     Some(frame) => st.runner.play(st.bird.flaps(), fps(frame)),
                     None => st.runner.show_still(st.bird.perched()),

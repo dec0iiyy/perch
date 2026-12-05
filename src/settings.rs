@@ -58,10 +58,20 @@ pub enum Show {
     Battery,
     TopCpu,
     TopMemory,
+    // Appended later: an item's bit is its position, so new ones go last to keep saved choices.
+    BarGpu,
+    /// `C`, `G` and `M` before the numbers.
+    BarLetters,
+    /// Everything on one line instead of two.
+    BarOneLine,
+    /// Master switch for the numbers next to the bird.
+    BarNumbers,
+    /// The bird reacts to heat, memory pressure, charging and night.
+    Moods,
 }
 
 impl Show {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 19] = [
         Self::BarCpu,
         Self::BarPower,
         Self::BarMemory,
@@ -76,9 +86,24 @@ impl Show {
         Self::Battery,
         Self::TopCpu,
         Self::TopMemory,
+        Self::BarGpu,
+        Self::BarLetters,
+        Self::BarOneLine,
+        Self::BarNumbers,
+        Self::Moods,
     ];
-    /// What the numbers next to the bird can show.
-    pub const BAR: [Self; 4] = [Self::BarCpu, Self::BarPower, Self::BarMemory, Self::BarTemp];
+    /// What the numbers next to the bird can show, in their order.
+    pub const BAR: [Self; 5] = [
+        Self::BarCpu,
+        Self::BarGpu,
+        Self::BarPower,
+        Self::BarMemory,
+        Self::BarTemp,
+    ];
+    /// How the numbers look.
+    pub const BAR_LOOK: [Self; 2] = [Self::BarLetters, Self::BarOneLine];
+    /// Off until the user turns them on.
+    const DEFAULT_OFF: [Self; 2] = [Self::BarGpu, Self::BarOneLine];
     /// Detail rows of the dropdown, top to bottom.
     pub const DETAILS: [Self; 8] = [
         Self::Cpu,
@@ -98,7 +123,11 @@ impl Show {
             Self::BarPower | Self::Power => "Power",
             Self::BarMemory | Self::Memory => "Memory",
             Self::BarTemp | Self::Temp => "Temperature",
-            Self::Gpu => "GPU",
+            Self::BarGpu | Self::Gpu => "GPU",
+            Self::BarLetters => "Letters",
+            Self::BarOneLine => "One Line",
+            Self::BarNumbers => "Numbers",
+            Self::Moods => "Moods",
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Battery => "Battery",
@@ -114,7 +143,11 @@ impl Show {
             Self::BarPower | Self::Power => "bolt.fill",
             Self::BarMemory | Self::Memory => "memorychip",
             Self::BarTemp | Self::Temp => "thermometer.medium",
-            Self::Gpu => "cube.transparent",
+            Self::BarGpu | Self::Gpu => "cube.transparent",
+            Self::BarLetters => "textformat",
+            Self::BarOneLine => "text.justify",
+            Self::BarNumbers => "number",
+            Self::Moods => "face.smiling",
             Self::Network => "network",
             Self::Disk => "internaldrive",
             Self::Battery => "battery.75percent",
@@ -137,13 +170,13 @@ impl Show {
 }
 
 const MOTION_KEY: &str = "motion";
-/// Bit set of hidden [`Show`] items; unset means everything is shown.
-const HIDDEN_KEY: &str = "hidden";
+/// Bit set of [`Show`] items the user flipped from their default; unset means all defaults.
+const FLIPPED_KEY: &str = "hidden";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     pub motion: Motion,
-    hidden: i64,
+    flipped: i64,
 }
 
 impl Settings {
@@ -155,17 +188,24 @@ impl Settings {
         } else {
             Motion::Smooth
         };
-        let hidden = defaults.integerForKey(&NSString::from_str(HIDDEN_KEY)) as i64;
-        Self { motion, hidden }
+        let flipped = defaults.integerForKey(&NSString::from_str(FLIPPED_KEY)) as i64;
+        Self { motion, flipped }
     }
 
     pub fn shows(&self, what: Show) -> bool {
-        self.hidden & what.bit() == 0
+        let on_by_default = !Show::DEFAULT_OFF.contains(&what);
+        on_by_default != (self.flipped & what.bit() != 0)
+    }
+
+    /// Whether any number next to the bird is on.
+    pub fn shows_numbers(&self) -> bool {
+        self.shows(Show::BarNumbers) && Show::BAR.into_iter().any(|s| self.shows(s))
     }
 
     pub fn flip(&mut self, what: Show) {
-        self.hidden ^= what.bit();
-        NSUserDefaults::standardUserDefaults().setInteger_forKey(self.hidden as isize, &NSString::from_str(HIDDEN_KEY));
+        self.flipped ^= what.bit();
+        NSUserDefaults::standardUserDefaults()
+            .setInteger_forKey(self.flipped as isize, &NSString::from_str(FLIPPED_KEY));
     }
 
     pub fn set_motion(&mut self, motion: Motion) {

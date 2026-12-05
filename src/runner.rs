@@ -6,14 +6,17 @@
 //! cost our process nothing; changing the speed is one small commit. Technique from RunCat Neo
 //! (Apache-2.0, <https://github.com/runcat-dev/RunCatNeo>).
 //!
-//! Trade-off: the layer animates only on the display the menu bar is active on; replicas of the
-//! item on other displays show the button's own (empty) image.
+//! The layer animates only on the display whose menu bar is active; the other displays show a
+//! snapshot of the button's own image. So the button also holds a still template image, and on
+//! the active display an "eraser" layer under the bird cuts it out with a source-out Core Image
+//! background filter, so the still and the animation never overlap (also from RunCat Neo).
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSImage, NSStatusBarButton};
+use objc2_app_kit::{NSButton, NSImage, NSStatusBarButton};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSString};
+use objc2_core_image::{CIColor, CIFilter, CIImage};
+use objc2_foundation::{NSArray, NSCopying, NSObjectNSKeyValueCoding, NSString};
 use objc2_quartz_core::{
     CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming, CATransaction, kCAAnimationDiscrete,
 };
@@ -25,6 +28,7 @@ const KEY: &str = "flap";
 
 /// The bird's layer inside the status bar button.
 pub struct Runner {
+    button: Retained<NSStatusBarButton>,
     layer: Retained<CALayer>,
 }
 
@@ -40,25 +44,51 @@ fn as_object(image: &NSImage) -> &AnyObject {
     image
 }
 
+/// A layer that erases whatever the button drew beneath it: a source-out composite against an
+/// opaque image leaves nothing behind.
+fn eraser(frame: CGRect) -> Retained<CALayer> {
+    let layer = CALayer::layer();
+    layer.setFrame(frame);
+    // SAFETY: plain Core Image constructors; `inputBackgroundImage` is a CIImage-valued key of
+    // CISourceOutCompositing, and a CALayer on macOS takes CIFilters as background filters.
+    unsafe {
+        if let Some(filter) = CIFilter::filterWithName(&NSString::from_str("CISourceOutCompositing")) {
+            let opaque = CIImage::imageWithColor(&CIColor::colorWithRed_green_blue(0.0, 0.0, 1.0))
+                .imageByCroppingToRect(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(600.0, 44.0)));
+            filter.setValue_forKey(Some(&opaque), &NSString::from_str("inputBackgroundImage"));
+            let filters = NSArray::from_retained_slice(&[filter]);
+            layer.setBackgroundFilters(Some(NSArray::cast_unchecked(&filters)));
+        }
+    }
+    layer
+}
+
 impl Runner {
     /// Adds the layer to `button`, sized `width` × `height` points and centered in `item_width`.
-    pub fn new(button: &NSStatusBarButton, item_width: f64, width: f64, height: f64) -> Self {
-        button.setImage(None);
+    pub fn new(button: Retained<NSStatusBarButton>, item_width: f64, width: f64, height: f64) -> Self {
         button.setWantsLayer(true);
-        let layer = CALayer::layer();
         let bar_height = button.bounds().size.height;
-        layer.setFrame(CGRect::new(
-            CGPoint::new(
-                ((item_width - width) / 2.0).round(),
-                ((bar_height - height) / 2.0).round(),
-            ),
-            CGSize::new(width, height),
-        ));
+        let origin = CGPoint::new(
+            ((item_width - width) / 2.0).round(),
+            ((bar_height - height) / 2.0).round(),
+        );
+        let frame = CGRect::new(origin, CGSize::new(width, height));
+        let layer = CALayer::layer();
+        layer.setFrame(frame);
         layer.setContentsScale(2.0);
         if let Some(host) = button.layer() {
+            host.addSublayer(&eraser(frame));
             host.addSublayer(&layer);
         }
-        Self { layer }
+        Self { button, layer }
+    }
+
+    /// The still image other displays show; only its alpha matters, it is drawn as a template.
+    /// Changing it makes macOS snapshot the item, so call it only when the picture changes.
+    pub fn set_fallback(&self, image: &NSImage) {
+        let still = image.copy();
+        still.setTemplate(true);
+        NSButton::setImage(&self.button, Some(&still));
     }
 
     /// Shows one still image and stops any animation.
