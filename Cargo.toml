@@ -28,6 +28,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CABase", "CALayer", "CAAnimation", "CAMediaTiming", "CATransaction"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-service-management = "0.3"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 objc2-core-image = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CIFilter", "CIImage", "CIColor"] }
 
 [profile.release]

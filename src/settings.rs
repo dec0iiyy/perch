@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use objc2::runtime::AnyObject;
 use objc2_foundation::{NSString, NSUserDefaults};
 
 /// How lively the bird is. Frames are played by Core Animation (see `runner`), so this is taste,
@@ -42,24 +43,22 @@ impl Motion {
 }
 
 /// Who sits in the menu bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Skin {
-    Bird = 0,
-    Phoenix = 1,
+    Bird,
+    Phoenix,
+    /// A skin from the skins folder, by folder name.
+    Custom(String),
 }
 
 impl Skin {
-    pub const ALL: [Self; 2] = [Self::Bird, Self::Phoenix];
-
-    pub fn title(self) -> &'static str {
+    /// Saved number: the built-ins keep the values older versions wrote.
+    fn tag(&self) -> isize {
         match self {
-            Self::Bird => "Bird",
-            Self::Phoenix => "Phoenix",
+            Self::Bird => 0,
+            Self::Phoenix => 1,
+            Self::Custom(_) => 2,
         }
-    }
-
-    pub fn from_tag(tag: isize) -> Self {
-        Self::ALL.into_iter().find(|s| *s as isize == tag).unwrap_or(Self::Bird)
     }
 }
 
@@ -193,10 +192,12 @@ impl Show {
 
 const MOTION_KEY: &str = "motion";
 const SKIN_KEY: &str = "skin";
+/// Folder name of the custom skin, when [`SKIN_KEY`] says custom.
+const CUSTOM_SKIN_KEY: &str = "customSkin";
 /// Bit set of [`Show`] items the user flipped from their default; unset means all defaults.
 const FLIPPED_KEY: &str = "hidden";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     pub motion: Motion,
     pub skin: Skin,
@@ -214,7 +215,13 @@ impl Settings {
         };
         let flipped = defaults.integerForKey(&NSString::from_str(FLIPPED_KEY)) as i64;
         // An unset key reads as 0, the bird.
-        let skin = Skin::from_tag(defaults.integerForKey(&NSString::from_str(SKIN_KEY)));
+        let skin = match defaults.integerForKey(&NSString::from_str(SKIN_KEY)) {
+            1 => Skin::Phoenix,
+            2 => defaults
+                .stringForKey(&NSString::from_str(CUSTOM_SKIN_KEY))
+                .map_or(Skin::Bird, |id| Skin::Custom(id.to_string())),
+            _ => Skin::Bird,
+        };
         Self { motion, skin, flipped }
     }
 
@@ -235,8 +242,15 @@ impl Settings {
     }
 
     pub fn set_skin(&mut self, skin: Skin) {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        defaults.setInteger_forKey(skin.tag(), &NSString::from_str(SKIN_KEY));
+        if let Skin::Custom(id) = &skin {
+            let id = NSString::from_str(id);
+            let value: &AnyObject = &id;
+            // SAFETY: an NSString is a property-list object, which is what user defaults store.
+            unsafe { defaults.setObject_forKey(Some(value), &NSString::from_str(CUSTOM_SKIN_KEY)) };
+        }
         self.skin = skin;
-        NSUserDefaults::standardUserDefaults().setInteger_forKey(skin as isize, &NSString::from_str(SKIN_KEY));
     }
 
     pub fn set_motion(&mut self, motion: Motion) {

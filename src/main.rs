@@ -10,6 +10,7 @@ mod phoenix;
 mod procs;
 mod runner;
 mod settings;
+mod skin;
 mod style;
 
 use std::path::Path;
@@ -21,7 +22,10 @@ fn main() {
     let mtm = MainThreadMarker::new().expect("perch starts on the main thread");
 
     // `perch --frames <dir>` dumps the bird's frames as PNGs, for drawing the art.
-    // `perch --phoenix-frames <dir>` does the same for the phoenix skin, one folder per stage.
+    // `perch --phoenix-frames <dir>` does the same for the phoenix skin, one folder per stage, plus
+    // a skin.toml that makes the folder a custom skin.
+    // `perch --check-skin <dir> [out]` loads a custom skin as the app would and reports what's
+    // wrong; with `out`, it also writes the frames as perch draws them, in both inks.
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--frames") => {
@@ -32,6 +36,25 @@ fn main() {
         Some("--phoenix-frames") => {
             let dir = args.next().unwrap_or_else(|| ".".to_owned());
             phoenix::dump_frames(Path::new(&dir)).expect("write the phoenix frames");
+            return;
+        }
+        Some("--check-skin") => {
+            let Some(dir) = args.next() else {
+                eprintln!("usage: perch --check-skin <skin folder> [folder to write the drawn frames to]");
+                std::process::exit(2);
+            };
+            match skin::check(Path::new(&dir)) {
+                Ok(skin) => {
+                    println!("{skin}");
+                    if let Some(out) = args.next() {
+                        skin.dump(Path::new(&out)).expect("write the drawn frames");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("perch: {dir}: {e}");
+                    std::process::exit(1);
+                }
+            }
             return;
         }
         _ => {}

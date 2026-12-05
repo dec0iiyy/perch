@@ -20,15 +20,15 @@ use objc2_foundation::{
 
 use crate::bird::{BIRD_SIZE, Bird, Ink, Mood};
 use crate::label::{Label, Level, Line, Seg};
-use crate::phoenix::{PHOENIX_SIZE, Phoenix, Stage};
 use crate::procs::{self, Group, Procs};
 use crate::runner::Runner;
 use crate::settings::{Motion, Settings, Show, Skin};
+use crate::skin::{self, Found, StagedSkin};
 use crate::style::{self, Style};
-use crate::{fmt, login};
+use crate::{fmt, login, phoenix};
 
-/// Fixed width of the bird item: a fixed length spares the menu bar a relayout.
-const BIRD_ITEM_WIDTH: f64 = 30.0;
+/// Fixed width of the bird item: a fixed length spares the menu bar a relayout. No skin is wider.
+pub const BIRD_ITEM_WIDTH: f64 = 30.0;
 /// Base timer period in seconds.
 const TICK_SECS: f64 = 1.0;
 /// With the menu closed, metrics refresh every this many ticks.
@@ -70,7 +70,8 @@ impl List {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Clip {
     Bird,
-    Phoenix(Stage),
+    /// A stage of the staged skin in use.
+    Staged(usize),
     /// The frames were redrawn (ink or mood); play again whatever is due.
     Stale,
 }
@@ -96,9 +97,11 @@ pub struct State {
     /// Last CPU load, 0.0..=1.0; drives the flapping speed.
     cpu: f64,
     bird: Bird,
-    phoenix: Phoenix,
-    /// The phoenix's stage, kept for hysteresis.
-    stage: Stage,
+    phoenix: StagedSkin,
+    /// Loaded skins from the skins folder, by folder name.
+    custom: Vec<(String, StagedSkin)>,
+    /// The staged skin's stage, kept for hysteresis.
+    stage: usize,
     clip: Clip,
     /// Skin and mood the still image for other displays was made from.
     fallback: Option<(Skin, Mood)>,
@@ -113,7 +116,8 @@ pub struct State {
     top_mem: Rows,
     show_items: Vec<Retained<NSMenuItem>>,
     motion_items: Vec<Retained<NSMenuItem>>,
-    skin_items: Vec<Retained<NSMenuItem>>,
+    /// Character choices; an item's tag is its index here.
+    skin_items: Vec<(Skin, Retained<NSMenuItem>)>,
     login_item: Retained<NSMenuItem>,
     /// App icons by group name; a group without an app gets the generic one.
     icons: HashMap<String, Retained<NSImage>>,
@@ -181,7 +185,7 @@ fn process_row(mtm: MainThreadMarker, list: List, row: usize) -> Retained<NSMenu
 
 impl State {
     fn new(mtm: MainThreadMarker) -> Self {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
         let style = Style::new();
         let bar = NSStatusBar::systemStatusBar();
         // New status items appear to the left of older ones: numbers first, then the bird.
@@ -237,15 +241,46 @@ impl State {
         toggles(Some("Details"), &Show::DETAILS);
         toggles(Some("Lists"), &Show::LISTS);
         settings_menu.addItem(&header(mtm, "Character"));
-        let skin_items: Vec<_> = Skin::ALL
-            .into_iter()
-            .map(|skin| {
-                let it = item(mtm, skin.title(), Some(sel!(setSkin:)));
-                it.setTag(skin as isize);
-                settings_menu.addItem(&it);
-                it
-            })
-            .collect();
+        let mut skin_items = Vec::new();
+        let mut add_skin = |skin: Skin, title: &str| {
+            let it = item(mtm, title, Some(sel!(setSkin:)));
+            it.setTag(skin_items.len().cast_signed());
+            settings_menu.addItem(&it);
+            skin_items.push((skin, it));
+        };
+        add_skin(Skin::Bird, "Bird");
+        add_skin(Skin::Phoenix, "Phoenix");
+        let mut custom = Vec::new();
+        let found = skin::skins_dir().map(|dir| skin::load_all(&dir)).unwrap_or_default();
+        for Found { id, skin } in found {
+            match skin {
+                Ok(skin) => {
+                    add_skin(Skin::Custom(id.clone()), skin.title());
+                    custom.push((id, skin));
+                }
+                Err(error) => {
+                    eprintln!("perch: skin {id}: {error}");
+                    // The reason goes in a submenu: a launched app has nowhere else to say it.
+                    let reason = submenu(mtm);
+                    let line = item(mtm, &error.to_string(), None);
+                    line.setEnabled(false);
+                    reason.addItem(&line);
+                    let it = with_symbol(
+                        item(mtm, &format!("{id} (can't load)"), None),
+                        "exclamationmark.triangle",
+                    );
+                    it.setSubmenu(Some(&reason));
+                    settings_menu.addItem(&it);
+                }
+            }
+        }
+        if matches!(&settings.skin, Skin::Custom(id) if !custom.iter().any(|(loaded, _)| loaded == id)) {
+            settings.skin = Skin::Bird;
+        }
+        settings_menu.addItem(&with_symbol(
+            item(mtm, "Open Skins Folder…", Some(sel!(openSkinsFolder:))),
+            "folder",
+        ));
         toggles(None, &[Show::Moods]);
         settings_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let motion_items: Vec<_> = Motion::ALL
@@ -287,20 +322,23 @@ impl State {
             .map_err(|e| eprintln!("perch: no hardware metrics: {e}"))
             .ok();
         let mut bird = Bird::new(mtm);
-        let mut phoenix = Phoenix::new(mtm);
+        let mut phoenix = phoenix::skin(mtm);
         let button = bird_item.button(mtm).expect("a fresh status item has a button");
         let ink = ink_for(&button);
         bird.set_ink(ink);
         phoenix.set_ink(ink);
-        let (width, height) = skin_size(settings.skin);
-        let runner = Runner::new(button, BIRD_ITEM_WIDTH, width, height);
+        for (_, skin) in &mut custom {
+            skin.set_ink(ink);
+        }
+        let runner = Runner::new(button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
 
         let state = Self {
             sampler,
             cpu: 0.0,
             bird,
             phoenix,
-            stage: Stage::Egg,
+            custom,
+            stage: 0,
             clip: Clip::Stale,
             fallback: None,
             bird_item,
@@ -325,6 +363,8 @@ impl State {
             flapping: None,
             mood: Mood::Calm,
         };
+        let (width, height) = state.skin_size();
+        state.runner.set_size(width, height);
         state.apply_visibility();
         state
     }
@@ -339,8 +379,8 @@ impl State {
             let bar_part = Show::BAR.contains(&show) || Show::BAR_LOOK.contains(&show);
             it.setEnabled(numbers || !bar_part);
         }
-        for it in &self.skin_items {
-            it.setState(on_off(Skin::from_tag(it.tag()) == self.settings.skin));
+        for (skin, it) in &self.skin_items {
+            it.setState(on_off(*skin == self.settings.skin));
         }
         for it in &self.motion_items {
             it.setState(on_off(Motion::from_tag(it.tag()) == self.settings.motion));
@@ -363,18 +403,33 @@ impl State {
         self.stats_item.setVisible(self.settings.shows_numbers());
     }
 
-    /// The picture shown when nothing moves.
-    fn still(&self) -> &NSImage {
-        match self.settings.skin {
-            Skin::Bird => self.bird.perched(),
-            Skin::Phoenix => self.phoenix.still(),
+    /// The staged skin in use, or None for the bird.
+    fn staged(&self) -> Option<&StagedSkin> {
+        match &self.settings.skin {
+            Skin::Bird => None,
+            Skin::Phoenix => Some(&self.phoenix),
+            Skin::Custom(id) => self
+                .custom
+                .iter()
+                .find(|(loaded, _)| loaded == id)
+                .map(|(_, skin)| skin),
         }
     }
 
+    /// Canvas of the skin in use, in points.
+    fn skin_size(&self) -> (f64, f64) {
+        self.staged().map_or(BIRD_SIZE, StagedSkin::size)
+    }
+
+    /// The picture shown when nothing moves.
+    fn still(&self) -> &NSImage {
+        self.staged().map_or_else(|| self.bird.perched(), StagedSkin::still)
+    }
+
     fn frames(&self) -> &[Retained<NSImage>] {
-        match self.clip {
-            Clip::Phoenix(stage) => self.phoenix.frames(stage),
-            Clip::Bird | Clip::Stale => self.bird.flaps(),
+        match (self.clip, self.staged()) {
+            (Clip::Staged(stage), Some(skin)) => skin.frames(stage),
+            _ => self.bird.flaps(),
         }
     }
 
@@ -694,14 +749,6 @@ fn is_night() -> bool {
     !(7..23).contains(&hour)
 }
 
-/// Canvas of a skin, in points.
-fn skin_size(skin: Skin) -> (f64, f64) {
-    match skin {
-        Skin::Bird => BIRD_SIZE,
-        Skin::Phoenix => PHOENIX_SIZE,
-    }
-}
-
 /// Frames per second for a frame time.
 fn fps(frame: Duration) -> f64 {
     1.0 / frame.as_secs_f64()
@@ -791,14 +838,28 @@ define_class!(
         fn set_skin(&self, sender: &NSMenuItem) {
             {
                 let mut st = self.ivars().borrow_mut();
-                let skin = Skin::from_tag(sender.tag());
+                let index = usize::try_from(sender.tag()).ok();
+                let Some((skin, _)) = index.and_then(|i| st.skin_items.get(i)) else { return };
+                let skin = skin.clone();
                 st.settings.set_skin(skin);
-                let (width, height) = skin_size(skin);
+                let (width, height) = st.skin_size();
                 st.runner.set_size(width, height);
+                st.stage = 0;
                 st.clip = Clip::Stale;
                 st.sync_settings();
             }
             self.retime_flaps();
+        }
+
+        #[unsafe(method(openSkinsFolder:))]
+        fn open_skins_folder(&self, _sender: Option<&AnyObject>) {
+            let Some(dir) = skin::skins_dir() else { return };
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("perch: skins folder {}: {e}", dir.display());
+                return;
+            }
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+            NSWorkspace::sharedWorkspace().openURL(&url);
         }
 
         #[unsafe(method(toggleLogin:))]
@@ -883,11 +944,12 @@ impl Delegate {
             if let Some(button) = st.bird_item.button(mtm) {
                 let ink = ink_for(&button);
                 let bird = st.bird.set_ink(ink);
-                let phoenix = st.phoenix.set_ink(ink);
-                redrawn |= match st.settings.skin {
-                    Skin::Bird => bird,
-                    Skin::Phoenix => phoenix,
-                };
+                // Every staged skin follows the same bar, so they all change ink together.
+                let staged = st.phoenix.set_ink(ink);
+                for (_, skin) in &mut st.custom {
+                    skin.set_ink(ink);
+                }
+                redrawn |= if st.settings.skin == Skin::Bird { bird } else { staged };
             }
             if redrawn {
                 st.clip = Clip::Stale;
@@ -901,27 +963,28 @@ impl Delegate {
         let mut st = self.ivars().borrow_mut();
         // Nobody sees the bird while the display sleeps.
         let floor = st.settings.motion.min_interval().filter(|_| !display_asleep());
-        let (clip, want) = match st.settings.skin {
-            Skin::Bird => (
+        let (clip, want) = match st.staged() {
+            None => (
                 Clip::Bird,
                 floor.and_then(|f| Bird::frame_interval(st.cpu).map(|d| d.max(f))),
             ),
-            Skin::Phoenix => {
-                let stage = Stage::for_cpu(st.cpu, st.stage);
+            Some(skin) => {
+                let stage = skin.stage_for(st.cpu, st.stage);
+                let want = floor.map(|f| skin.frame_interval(stage, st.cpu).max(f));
                 st.stage = stage;
-                (
-                    Clip::Phoenix(stage),
-                    floor.map(|f| Phoenix::frame_interval(stage, st.cpu).max(f)),
-                )
+                (Clip::Staged(stage), want)
             }
         };
         let replay = clip != st.clip;
         st.clip = clip;
 
-        let look = (st.settings.skin, st.mood);
-        if st.fallback != Some(look) {
+        let stale = st
+            .fallback
+            .as_ref()
+            .is_none_or(|(skin, mood)| *skin != st.settings.skin || *mood != st.mood);
+        if stale {
             st.runner.set_fallback(st.still());
-            st.fallback = Some(look);
+            st.fallback = Some((st.settings.skin.clone(), st.mood));
         }
 
         match (want, st.flapping) {

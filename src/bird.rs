@@ -190,7 +190,7 @@ impl Ink {
     /// Both inks, in the order the frames are stored.
     const ALL: [Self; 2] = [Self::Dark, Self::Light];
 
-    fn color(self) -> Retained<NSColor> {
+    pub(crate) fn color(self) -> Retained<NSColor> {
         match self {
             Self::Dark => NSColor::blackColor(),
             Self::Light => NSColor::whiteColor(),

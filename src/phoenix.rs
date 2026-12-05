@@ -1,35 +1,33 @@
 //! The phoenix skin: an ember egg that hatches into a fiery bird as the CPU heats up.
 //!
 //! Each [`Stage`] is a short loop drawn once with `NSBezierPath` into pre-colored 2× bitmaps of
-//! [`PHOENIX_SIZE`] points, in both inks, so an animation tick only swaps which image is shown.
-//! The fire keeps its colors on either menu bar; the ink only decides what keeps the silhouette
-//! legible: a thin dark outline on a light bar, a soft warm glow on a dark one.
+//! [`PHOENIX_SIZE`] points, in both inks, and handed to a [`StagedSkin`] that picks the loop and
+//! its speed for the load. The fire keeps its colors on either menu bar; the ink only decides
+//! what keeps the silhouette legible: a thin dark outline on a light bar, a soft warm glow on a
+//! dark one.
 
 use std::f64::consts::TAU;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::ptr;
-use std::time::Duration;
 
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSBezierPath, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageInterpolation,
-    NSLineCapStyle, NSLineJoinStyle,
+    NSBezierPath, NSColor, NSGraphicsContext, NSImage, NSImageInterpolation, NSLineCapStyle, NSLineJoinStyle,
 };
 use objc2_foundation::{NSAffineTransform, NSCopying, NSPoint, NSRect, NSSize};
 
 use crate::bird::{Ink, oval, png_bytes, translation};
+use crate::skin::{self, PIXEL_SCALE, StagedSkin, draw_bitmap};
 
 /// Size of every frame in points, width × height.
 pub const PHOENIX_SIZE: (f64, f64) = (28.0, 18.0);
-/// Pixels per point of the pre-rendered frames.
-const PIXEL_SCALE: f64 = 2.0;
 
 /// How the phoenix looks at a given CPU load, from idle to flat out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
+enum Stage {
     /// Idle: a glowing ember egg in a nest of ashes.
     Egg,
     /// Light load: the egg rocks and cracks, light and sparks leak out.
@@ -42,37 +40,8 @@ pub enum Stage {
 
 /// Every stage, in order of rising load.
 const STAGES: [Stage; 4] = [Stage::Egg, Stage::Hatching, Stage::Flight, Stage::Blaze];
-/// Load ratios where the next stage begins: Hatching, Flight, Blaze.
-const THRESHOLDS: [f64; 3] = [0.08, 0.25, 0.60];
-/// How far past a threshold the load must go before the stage changes, either way.
-const HYSTERESIS: f64 = 0.03;
 
 impl Stage {
-    /// Stage for CPU load 0.0..=1.0, with hysteresis around the thresholds so it doesn't flicker.
-    pub fn for_cpu(cpu: f64, current: Stage) -> Stage {
-        if cpu.is_nan() {
-            return current;
-        }
-        let raised = Self::without_hysteresis(cpu - HYSTERESIS);
-        let lowered = Self::without_hysteresis(cpu + HYSTERESIS);
-        if raised.index() > current.index() {
-            raised
-        } else if lowered.index() < current.index() {
-            lowered
-        } else {
-            current
-        }
-    }
-
-    fn without_hysteresis(cpu: f64) -> Stage {
-        let passed = THRESHOLDS.iter().filter(|&&threshold| cpu >= threshold).count();
-        STAGES[passed]
-    }
-
-    fn index(self) -> usize {
-        self as usize
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Egg => "egg",
@@ -88,90 +57,48 @@ impl Stage {
             Self::Hatching | Self::Flight | Self::Blaze => 8,
         }
     }
-}
 
-/// The egg's pulse period is slow and steady, whatever the load.
-const EGG_INTERVAL: f64 = 0.25;
-/// Rocking speed of the hatching egg at the bottom and top of its load band.
-const HATCHING_INTERVAL: (f64, f64) = (0.18, 0.12);
-/// Flap speed across the flight band.
-const FLIGHT_INTERVAL: (f64, f64) = (0.14, 0.09);
-/// Flap speed across the blaze band; the end is the floor.
-const BLAZE_INTERVAL: (f64, f64) = (0.09, 0.07);
-
-/// One full set of frames in one ink, indexed by [`Stage`].
-#[derive(Debug)]
-struct Frames([Vec<Retained<NSImage>>; 4]);
-
-impl Frames {
-    fn new(ink: Ink) -> Self {
-        Self(STAGES.map(|stage| {
-            (0..stage.frame_count())
-                .map(|frame| render(ink, &scene(stage, frame)))
-                .collect()
-        }))
-    }
-}
-
-/// Pre-rendered phoenix frames for the status item: every stage in both inks.
-#[derive(Debug)]
-pub struct Phoenix {
-    dark: Frames,
-    light: Frames,
-    ink: Ink,
-}
-
-impl Phoenix {
-    /// Pre-renders every frame in both inks. Main thread only.
-    pub fn new(_mtm: MainThreadMarker) -> Self {
-        Self {
-            dark: Frames::new(Ink::Dark),
-            light: Frames::new(Ink::Light),
-            ink: Ink::Dark,
+    /// CPU load where the stage begins.
+    fn from(self) -> f64 {
+        match self {
+            Self::Egg => 0.0,
+            Self::Hatching => 0.08,
+            Self::Flight => 0.25,
+            Self::Blaze => 0.60,
         }
     }
 
-    /// Switches the ink; returns true when the ink changed.
-    pub fn set_ink(&mut self, ink: Ink) -> bool {
-        std::mem::replace(&mut self.ink, ink) != ink
+    /// Seconds per frame at the bottom and top of the stage's load band: the egg pulses slowly
+    /// and steadily, flight speeds up with load, blaze is fastest (floor 0.07 s).
+    fn interval(self) -> (f64, f64) {
+        match self {
+            Self::Egg => (0.25, 0.25),
+            Self::Hatching => (0.18, 0.12),
+            Self::Flight => (0.14, 0.09),
+            Self::Blaze => (0.09, 0.07),
+        }
     }
 
-    fn frames_for(&self, ink: Ink, stage: Stage) -> &[Retained<NSImage>] {
-        let set = match ink {
-            Ink::Dark => &self.dark,
-            Ink::Light => &self.light,
-        };
-        &set.0[stage.index()]
-    }
-
-    /// The loop for `stage` in the current ink, in playing order.
-    pub fn frames(&self, stage: Stage) -> &[Retained<NSImage>] {
-        self.frames_for(self.ink, stage)
-    }
-
-    /// A still picture (the egg) for displays that can't show the animation.
-    pub fn still(&self) -> &NSImage {
-        &self.frames_for(self.ink, Stage::Egg)[0]
-    }
-
-    /// Frame time for a stage at this load: the egg pulses slowly (~0.25 s), flight speeds up
-    /// with load, blaze is fastest (floor 0.07 s).
-    pub fn frame_interval(stage: Stage, cpu: f64) -> Duration {
-        let load = if cpu.is_nan() { 0.0 } else { cpu.clamp(0.0, 1.0) };
-        let seconds = match stage {
-            Stage::Egg => EGG_INTERVAL,
-            Stage::Hatching => across(load, 0.0, THRESHOLDS[1], HATCHING_INTERVAL),
-            Stage::Flight => across(load, THRESHOLDS[1], THRESHOLDS[2], FLIGHT_INTERVAL),
-            Stage::Blaze => across(load, THRESHOLDS[2], 1.0, BLAZE_INTERVAL),
-        };
-        Duration::from_secs_f64(seconds)
+    fn frames(self, ink: Ink) -> Vec<Retained<NSImage>> {
+        (0..self.frame_count())
+            .map(|frame| render(ink, &scene(self, frame)))
+            .collect()
     }
 }
 
-/// Interpolates `(from, to)` by where `load` sits in `low..=high`, clamped to the band.
-fn across(load: f64, low: f64, high: f64, (from, to): (f64, f64)) -> f64 {
-    let t = ((load - low) / (high - low)).clamp(0.0, 1.0);
-    from + (to - from) * t
+/// Pre-renders every phoenix frame in both inks. Main thread only.
+pub fn skin(_mtm: MainThreadMarker) -> StagedSkin {
+    let stages = STAGES
+        .map(|stage| {
+            skin::Stage::new(
+                stage.from(),
+                stage.interval(),
+                stage.frames(Ink::Dark),
+                stage.frames(Ink::Light),
+            )
+        })
+        .into();
+    StagedSkin::new("Phoenix".to_owned(), PHOENIX_SIZE, stages)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -769,40 +696,6 @@ fn render(ink: Ink, scene: &Scene) -> Retained<NSImage> {
     draw_bitmap(NSSize::new(width, height), PIXEL_SCALE, || scene.draw(ink))
 }
 
-/// Runs `draw` into a fresh transparent bitmap of `size` points at `scale` pixels per point.
-fn draw_bitmap(size: NSSize, scale: f64, draw: impl FnOnce()) -> Retained<NSImage> {
-    // SAFETY: null planes ask AppKit to allocate the pixel buffer itself; the sizes describe a
-    // plain 8-bit RGBA bitmap and zero lets AppKit compute row and pixel strides.
-    let bitmap = unsafe {
-        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
-            NSBitmapImageRep::alloc(),
-            ptr::null_mut(),
-            (size.width * scale).round() as isize,
-            (size.height * scale).round() as isize,
-            8,
-            4,
-            true,
-            false,
-            NSDeviceRGBColorSpace,
-            0,
-            0,
-        )
-    }
-    .expect("AppKit allocates a small RGBA bitmap");
-    bitmap.setSize(size);
-    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap)
-        .expect("an RGBA bitmap is a valid drawing destination");
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&context));
-    draw();
-    context.flushGraphics();
-    NSGraphicsContext::restoreGraphicsState_class();
-
-    let image = NSImage::initWithSize(NSImage::alloc(), size);
-    image.addRepresentation(&bitmap);
-    image
-}
-
 // ---------------------------------------------------------------------------------------------
 // Debug dump
 
@@ -814,9 +707,10 @@ const SHEET_GAP: f64 = 2.0;
 const LIGHT_BAR: Rgb = (0.94, 0.94, 0.95);
 const DARK_BAR: Rgb = (0.16, 0.16, 0.18);
 
-/// Debug helper: writes every frame of every stage as PNG into
-/// `<dir>/<stage>/<ink>/frame_N.png`, plus `<dir>/<stage>/sheet.png`: the loop scaled ~8×,
-/// dark ink on a light bar above light ink on a dark bar, so a human can eyeball the art.
+/// Writes every frame of every stage as PNG into `<dir>/<stage>/<ink>/frame_N.png`, plus
+/// `<dir>/<stage>/sheet.png`: the loop scaled ~8×, dark ink on a light bar above light ink on a
+/// dark bar, so a human can eyeball the art. A `skin.toml` next to them makes `dir` a custom
+/// skin built from the dark-ink frames: a starting point for drawing your own.
 ///
 /// # Errors
 ///
@@ -828,27 +722,53 @@ const DARK_BAR: Rgb = (0.16, 0.16, 0.18);
 /// Panics when called off the main thread.
 pub fn dump_frames(dir: &Path) -> io::Result<()> {
     let mtm = MainThreadMarker::new().expect("dump_frames draws with AppKit on the main thread");
-    let phoenix = Phoenix::new(mtm);
-    for stage in STAGES {
+    let phoenix = skin(mtm);
+    for (index, stage) in STAGES.into_iter().enumerate() {
         let stage_dir = dir.join(stage.name());
         for (ink, ink_name) in [(Ink::Dark, "dark"), (Ink::Light, "light")] {
             let ink_dir = stage_dir.join(ink_name);
             fs::create_dir_all(&ink_dir)?;
-            for (index, frame) in phoenix.frames_for(ink, stage).iter().enumerate() {
-                fs::write(ink_dir.join(format!("frame_{index}.png")), png_bytes(frame)?)?;
+            for (frame_index, frame) in phoenix.frames_in(ink, index).iter().enumerate() {
+                fs::write(ink_dir.join(format!("frame_{frame_index}.png")), png_bytes(frame)?)?;
             }
         }
-        fs::write(stage_dir.join("sheet.png"), png_bytes(&contact_sheet(&phoenix, stage))?)?;
+        fs::write(stage_dir.join("sheet.png"), png_bytes(&contact_sheet(&phoenix, index))?)?;
     }
-    Ok(())
+    fs::write(dir.join("skin.toml"), manifest())
+}
+
+/// A `skin.toml` that plays the dumped dark-ink frames like the built-in phoenix.
+fn manifest() -> String {
+    let mut text = String::from(
+        "# The phoenix's frames as a custom skin. Copy this folder into\n\
+         # ~/Library/Application Support/perch/skins/, redraw the PNGs and restart perch.\n\
+         name = \"My Phoenix\"\n\
+         ink = \"color\"\n",
+    );
+    for stage in STAGES {
+        let (slow, fast) = stage.interval();
+        let fps = if (slow - fast).abs() < f64::EPSILON {
+            format!("{:.2}", 1.0 / slow)
+        } else {
+            format!("[{:.2}, {:.2}]", 1.0 / slow, 1.0 / fast)
+        };
+        let (from, name) = (stage.from(), stage.name());
+        // Writing into a String can't fail.
+        let _ = write!(
+            text,
+            "\n[[stage]]\nfrom = {from:?}\nframes = \"{name}/dark\"\nfps = {fps}\n"
+        );
+    }
+    text
 }
 
 /// Draws one stage's loop side by side at [`SHEET_SCALE`], one row per ink, without smoothing.
-fn contact_sheet(phoenix: &Phoenix, stage: Stage) -> Retained<NSImage> {
+fn contact_sheet(phoenix: &StagedSkin, stage: usize) -> Retained<NSImage> {
     let (width, height) = PHOENIX_SIZE;
     let cell = (width + SHEET_GAP) * SHEET_SCALE;
     let row = (height + SHEET_GAP) * SHEET_SCALE;
-    let size = NSSize::new(cell * stage.frame_count() as f64, row * 2.0);
+    let count = phoenix.frames_in(Ink::Dark, stage).len();
+    let size = NSSize::new(cell * count as f64, row * 2.0);
     draw_bitmap(size, 1.0, || {
         if let Some(context) = NSGraphicsContext::currentContext() {
             context.setImageInterpolation(NSImageInterpolation::None);
@@ -857,7 +777,7 @@ fn contact_sheet(phoenix: &Phoenix, stage: Stage) -> Retained<NSImage> {
             let y = row_index as f64 * row;
             color(bar, 1.0).setFill();
             NSBezierPath::fillRect(NSRect::new(NSPoint::new(0.0, y), NSSize::new(size.width, row)));
-            for (index, frame) in phoenix.frames_for(ink, stage).iter().enumerate() {
+            for (index, frame) in phoenix.frames_in(ink, stage).iter().enumerate() {
                 let origin = NSPoint::new(index as f64 * cell + SHEET_GAP * SHEET_SCALE / 2.0, y + SHEET_GAP * 4.0);
                 frame.drawInRect(NSRect::new(
                     origin,
@@ -873,28 +793,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stages_follow_load_with_hysteresis() {
-        assert_eq!(Stage::for_cpu(0.0, Stage::Egg), Stage::Egg);
-        assert_eq!(Stage::for_cpu(0.09, Stage::Egg), Stage::Egg);
-        assert_eq!(Stage::for_cpu(0.12, Stage::Egg), Stage::Hatching);
-        assert_eq!(Stage::for_cpu(0.06, Stage::Hatching), Stage::Hatching);
-        assert_eq!(Stage::for_cpu(0.04, Stage::Hatching), Stage::Egg);
-        assert_eq!(Stage::for_cpu(0.9, Stage::Egg), Stage::Blaze);
-        assert_eq!(Stage::for_cpu(0.58, Stage::Blaze), Stage::Blaze);
-        assert_eq!(Stage::for_cpu(0.5, Stage::Blaze), Stage::Flight);
-        assert_eq!(Stage::for_cpu(0.03, Stage::Blaze), Stage::Egg);
-        assert_eq!(Stage::for_cpu(f64::NAN, Stage::Flight), Stage::Flight);
+    fn stages_rise_with_load() {
+        assert!(STAGES.windows(2).all(|pair| pair[0].from() < pair[1].from()));
+        assert_eq!(STAGES[0].from(), 0.0);
     }
 
     #[test]
-    fn frame_interval_speeds_up_with_load() {
-        let flight_slow = Phoenix::frame_interval(Stage::Flight, 0.25);
-        let flight_fast = Phoenix::frame_interval(Stage::Flight, 0.6);
-        assert!(flight_fast < flight_slow);
-        assert_eq!(
-            Phoenix::frame_interval(Stage::Blaze, 1.0),
-            Duration::from_secs_f64(0.07)
-        );
-        assert_eq!(Phoenix::frame_interval(Stage::Egg, 0.0), Duration::from_secs_f64(0.25));
+    fn manifest_is_a_valid_skin() {
+        let text = manifest();
+        assert!(skin::check_manifest(&text).is_ok(), "{text}");
+        assert!(text.contains("frames = \"blaze/dark\""), "{text}");
     }
 }
