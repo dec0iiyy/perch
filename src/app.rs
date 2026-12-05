@@ -76,6 +76,7 @@ struct Rows {
 #[derive(Default)]
 struct History {
     cpu: VecDeque<f64>,
+    gpu: VecDeque<f64>,
     power: VecDeque<f64>,
     memory: VecDeque<f64>,
 }
@@ -321,6 +322,7 @@ impl State {
     fn show_metrics(&mut self, mtm: MainThreadMarker, m: &Metrics) {
         self.cpu = f64::from(m.cpu_active_ratio);
         style::record(&mut self.history.cpu, self.cpu);
+        style::record(&mut self.history.gpu, f64::from(m.gpu_active_ratio));
         style::record(&mut self.history.power, f64::from(power(m)));
         style::record(&mut self.history.memory, memory_ratio(m));
 
@@ -390,6 +392,7 @@ impl History {
     fn spark(&self, show: Show) -> String {
         match show {
             Show::Cpu => style::sparkline(&self.cpu, 1.0),
+            Show::Gpu => style::sparkline(&self.gpu, 1.0),
             Show::Memory => style::sparkline(&self.memory, 1.0),
             Show::Power => style::sparkline(&self.power, self.power.iter().copied().fold(1.0, f64::max)),
             _ => String::new(),
