@@ -13,7 +13,7 @@ use std::io;
 use std::path::Path;
 
 use objc2::MainThreadMarker;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSGraphicsContext, NSImage, NSImageInterpolation, NSLineCapStyle, NSLineJoinStyle,
 };
@@ -81,7 +81,8 @@ impl Stage {
 
     fn frames(self, ink: Ink) -> Vec<Retained<NSImage>> {
         (0..self.frame_count())
-            .map(|frame| render(ink, &scene(self, frame)))
+            // A pool per frame frees the scene's paths and colors before the next one is built.
+            .map(|frame| autoreleasepool(|_| render(ink, &scene(self, frame))))
             .collect()
     }
 }

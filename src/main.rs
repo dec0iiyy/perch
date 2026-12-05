@@ -16,6 +16,7 @@ mod style;
 use std::path::Path;
 
 use objc2::MainThreadMarker;
+use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
 fn main() {
@@ -62,6 +63,8 @@ fn main() {
 
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let _delegate = app::Delegate::new(mtm);
+    // Building the app pre-renders every frame; AppKit autoreleases its drawing temporaries, and
+    // before `run` no event loop drains them, so give the setup a pool of its own.
+    let _delegate = autoreleasepool(|_| app::Delegate::new(mtm));
     app.run();
 }

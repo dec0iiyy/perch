@@ -31,7 +31,7 @@ use std::ptr;
 use std::time::Duration;
 
 use objc2::AnyThread;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSBezierPath, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
 };
@@ -590,14 +590,16 @@ fn render(image: &NSImage, (width, height): (f64, f64), ink: Option<Ink>) -> Ret
     let canvas = NSSize::new(width, height);
     let fit = fitted(image.size(), canvas);
     let whole = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
-    draw_bitmap(canvas, PIXEL_SCALE, || match ink {
-        Some(ink) => {
-            // Paint the ink, then keep it only where the frame has alpha.
-            ink.color().setFill();
-            NSBezierPath::fillRect(fit);
-            image.drawInRect_fromRect_operation_fraction(fit, whole, NSCompositingOperation::DestinationIn, 1.0);
-        }
-        None => image.drawInRect_fromRect_operation_fraction(fit, whole, NSCompositingOperation::SourceOver, 1.0),
+    autoreleasepool(|_| {
+        draw_bitmap(canvas, PIXEL_SCALE, || match ink {
+            Some(ink) => {
+                // Paint the ink, then keep it only where the frame has alpha.
+                ink.color().setFill();
+                NSBezierPath::fillRect(fit);
+                image.drawInRect_fromRect_operation_fraction(fit, whole, NSCompositingOperation::DestinationIn, 1.0);
+            }
+            None => image.drawInRect_fromRect_operation_fraction(fit, whole, NSCompositingOperation::SourceOver, 1.0),
+        })
     })
 }
 

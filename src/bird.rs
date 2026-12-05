@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAffineTransformNSAppKitAdditions, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSColor,
@@ -431,14 +431,17 @@ pub(crate) fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
 }
 
 /// Renders `draw` in `color` into a new image of the canvas size.
+/// Drains its own pool, so a frame's drawing temporaries are gone before the next is drawn.
 fn render(color: &NSColor, draw: impl FnOnce()) -> Retained<NSImage> {
-    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(CANVAS_WIDTH, CANVAS_HEIGHT));
-    with_focus(&image, || {
-        color.setFill();
-        color.setStroke();
-        draw();
-    });
-    image
+    autoreleasepool(|_| {
+        let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(CANVAS_WIDTH, CANVAS_HEIGHT));
+        with_focus(&image, || {
+            color.setFill();
+            color.setStroke();
+            draw();
+        });
+        image
+    })
 }
 
 /// Runs `draw` with `image` as the current drawing destination.

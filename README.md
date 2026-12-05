@@ -103,7 +103,7 @@ A monitor shouldn't be the thing it reports on.
 - **Nothing is redrawn for nothing.** The label is redrawn only when its text changes, and the
   bird's item has a fixed width.
 - **Plain AppKit** through [objc2](https://github.com/madsmtm/objc2): no event-loop framework,
-  no web view, no threads of its own. The release binary is under 1 MB.
+  no web view, no threads of its own. The release binary is about 680 KB.
 
 ## Custom skins
 
