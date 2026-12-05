@@ -54,6 +54,55 @@ const PERCH_BODY_CENTER: (f64, f64) = (10.5, 8.6);
 const BRANCH_Y: f64 = 2.0;
 const BRANCH_WIDTH: f64 = 1.3;
 
+/// Ruffled: puffed-up body and head.
+const PUFFED_BODY_SIZE: (f64, f64) = (13.6, 9.0);
+const PUFFED_HEAD_RADIUS: f64 = 3.6;
+/// The puffed body sits a little lower so the head tuft stays on the canvas.
+const PUFFED_PERCH_BODY_CENTER: (f64, f64) = (10.5, 8.0);
+/// Where the feather spikes stand on the body and the head, in degrees counter-clockwise from +x.
+const BACK_SPIKES_DEG: [f64; 3] = [108.0, 132.0, 156.0];
+const HEAD_SPIKES_DEG: [f64; 2] = [72.0, 108.0];
+/// Spike length beyond the edge, half the angle its base covers, and how far its tip leans back.
+const SPIKE_LENGTH: f64 = 2.0;
+const SPIKE_HALF_BASE_DEG: f64 = 9.0;
+const SPIKE_LEAN_DEG: f64 = 8.0;
+
+/// Sleepy: a flatter perched pose with the head sunk into the shoulders.
+const SLEEPY_TILT_DEG: f64 = 2.0;
+const TUCKED_HEAD_OFFSET: (f64, f64) = (4.8, 0.8);
+/// The sleeping bird fluffs up a little.
+const SLEEPY_BODY_SIZE: (f64, f64) = (12.5, 7.8);
+/// Width of the arc drawn for a shut eye.
+const SHUT_EYE_WIDTH: f64 = 0.8;
+/// The "z" floating above the sleeping head: bottom-left corner, size, stroke width.
+const SNORE_ORIGIN: (f64, f64) = (18.6, 13.2);
+const SNORE_SIZE: f64 = 3.2;
+const SNORE_WIDTH: f64 = 0.9;
+
+/// Hot: sweat drop centre relative to the head centre, and its radius.
+const SWEAT_OFFSET: (f64, f64) = (-3.4, 3.3);
+const SWEAT_RADIUS: f64 = 1.15;
+/// Width of the transparent halo around the sweat drop and the bolt.
+const HALO_WIDTH: f64 = 0.6;
+
+/// Charging: the cable's height at both ends and the control height of its sag, and its width.
+const CABLE_END_Y: f64 = 2.8;
+const CABLE_SAG_Y: f64 = 1.4;
+const CABLE_WIDTH: f64 = 1.0;
+/// Where the cable ends, inside the bolt.
+const CABLE_END_X: f64 = 19.8;
+/// Lightning bolt outline and where it stands, under the beak.
+const BOLT: [(f64, f64); 7] = [
+    (3.0, 9.0),
+    (0.0, 4.0),
+    (2.2, 4.0),
+    (1.2, 0.0),
+    (5.0, 5.4),
+    (2.8, 5.4),
+    (4.6, 9.0),
+];
+const BOLT_ORIGIN: (f64, f64) = (18.0, 0.2);
+
 /// One flap frame: wing angle above the horizontal (negative = below), how much of the wing
 /// length is visible (foreshortening mid-stroke), and the vertical body bob.
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +187,9 @@ pub enum Ink {
 }
 
 impl Ink {
+    /// Both inks, in the order the frames are stored.
+    const ALL: [Self; 2] = [Self::Dark, Self::Light];
+
     fn color(self) -> Retained<NSColor> {
         match self {
             Self::Dark => NSColor::blackColor(),
@@ -146,7 +198,90 @@ impl Ink {
     }
 }
 
-/// One full set of frames in one ink.
+/// The bird's mood: which variant of the art the frames show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mood {
+    /// The everyday bird.
+    Calm,
+    /// CPU very hot: panting with the beak open, a sweat drop by the head.
+    Hot,
+    /// Memory pressure: puffed up, feathers sticking out of the back and head.
+    Ruffled,
+    /// On the power adapter: perched on a cable with a lightning bolt.
+    Charging,
+    /// Night and idle: head tucked in, eye shut.
+    Sleepy,
+}
+
+impl Mood {
+    /// Every mood, in the order the frames are stored.
+    pub const ALL: [Self; 5] = [Self::Calm, Self::Hot, Self::Ruffled, Self::Charging, Self::Sleepy];
+
+    /// Lowercase name, used for the folders written by [`dump_frames`].
+    fn name(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Hot => "hot",
+            Self::Ruffled => "ruffled",
+            Self::Charging => "charging",
+            Self::Sleepy => "sleepy",
+        }
+    }
+
+    /// How the bird is drawn in this mood, `perched` or in flight.
+    fn look(self, perched: bool) -> Look {
+        let calm = Look {
+            body: BODY_SIZE,
+            head_offset: HEAD_OFFSET,
+            head_radius: HEAD_RADIUS,
+            beak_open: false,
+            eye_shut: false,
+            ruffled: false,
+            sweat: false,
+        };
+        match self {
+            Self::Calm | Self::Charging => calm,
+            Self::Hot => Look {
+                beak_open: true,
+                sweat: true,
+                ..calm
+            },
+            Self::Ruffled => Look {
+                body: PUFFED_BODY_SIZE,
+                head_radius: PUFFED_HEAD_RADIUS,
+                ruffled: true,
+                ..calm
+            },
+            Self::Sleepy if perched => Look {
+                body: SLEEPY_BODY_SIZE,
+                head_offset: TUCKED_HEAD_OFFSET,
+                eye_shut: true,
+                ..calm
+            },
+            Self::Sleepy => Look { eye_shut: true, ..calm },
+        }
+    }
+}
+
+/// Shape details that differ between moods.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    /// Body oval width and height.
+    body: (f64, f64),
+    /// Head centre relative to the body centre.
+    head_offset: (f64, f64),
+    head_radius: f64,
+    /// Panting: the beak is drawn as two parted halves.
+    beak_open: bool,
+    /// The eye is a short arc instead of a round hole.
+    eye_shut: bool,
+    /// Feather spikes on the back and the top of the head.
+    ruffled: bool,
+    /// A drop of sweat flies off the forehead.
+    sweat: bool,
+}
+
+/// One full set of frames in one mood and one ink.
 #[derive(Debug)]
 struct Frames {
     perched: Retained<NSImage>,
@@ -154,42 +289,40 @@ struct Frames {
 }
 
 impl Frames {
-    fn new(ink: Ink) -> Self {
+    fn new(mood: Mood, ink: Ink) -> Self {
         let color = ink.color();
         let flaps = FLAP_CYCLE
             .iter()
-            .map(|&pose| render(&color, || draw_flying(pose)))
+            .map(|&pose| render(&color, || draw_flying(mood.look(false), pose)))
             .collect();
         Self {
-            perched: render(&color, draw_perched),
+            perched: render(&color, || draw_perched(mood)),
             flaps,
         }
     }
 }
 
-/// Pre-rendered bird frames for the status item, in both inks.
+/// Pre-rendered bird frames for the status item, in every mood and both inks.
 #[derive(Debug)]
 pub struct Bird {
-    dark: Frames,
-    light: Frames,
+    /// Indexed by mood, then by ink, in [`Mood::ALL`] and [`Ink::ALL`] order.
+    sets: [[Frames; 2]; Mood::ALL.len()],
+    mood: Mood,
     ink: Ink,
 }
 
 impl Bird {
-    /// Pre-renders every frame in both inks. Main thread only.
+    /// Pre-renders every frame in every mood and both inks. Main thread only.
     pub fn new(_mtm: MainThreadMarker) -> Self {
         Self {
-            dark: Frames::new(Ink::Dark),
-            light: Frames::new(Ink::Light),
+            sets: Mood::ALL.map(|mood| Ink::ALL.map(|ink| Frames::new(mood, ink))),
+            mood: Mood::Calm,
             ink: Ink::Dark,
         }
     }
 
     fn frames_ref(&self) -> &Frames {
-        match self.ink {
-            Ink::Dark => &self.dark,
-            Ink::Light => &self.light,
-        }
+        &self.sets[self.mood as usize][self.ink as usize]
     }
 
     /// Switches the ink; returns whether it changed.
@@ -197,12 +330,17 @@ impl Bird {
         std::mem::replace(&mut self.ink, ink) != ink
     }
 
-    /// Idle pose: perched on a branch, wings folded.
+    /// Switches the mood. Returns true when the mood changed (the caller then replays the frames).
+    pub fn set_mood(&mut self, mood: Mood) -> bool {
+        std::mem::replace(&mut self.mood, mood) != mood
+    }
+
+    /// Idle pose in the current mood and ink: perched, wings folded.
     pub fn perched(&self) -> &NSImage {
         &self.frames_ref().perched
     }
 
-    /// The flap cycle in the current ink, in playing order.
+    /// The flap cycle in the current mood and ink, in playing order.
     pub fn flaps(&self) -> &[Retained<NSImage>] {
         &self.frames_ref().flaps
     }
@@ -228,9 +366,9 @@ impl Bird {
     }
 }
 
-/// Debug helper: writes every frame as PNG into `dir` (`perched.png`, `flap_0.png`..),
-/// plus sheet.png: all frames side by side, scaled ~8x, black on a white background,
-/// so a human can eyeball the art.
+/// Debug helper: writes every frame of every mood as PNG into `dir/<mood>/` (`perched.png`,
+/// `flap_0.png`..), plus `sheet.png` there: all frames side by side, scaled ~8x, black on a
+/// white background, so a human can eyeball the art.
 ///
 /// # Errors
 ///
@@ -242,14 +380,19 @@ impl Bird {
 /// Panics when called off the main thread.
 pub fn dump_frames(dir: &Path) -> io::Result<()> {
     let mtm = MainThreadMarker::new().expect("dump_frames draws with AppKit on the main thread");
-    let bird = Bird::new(mtm);
-    fs::create_dir_all(dir)?;
+    let mut bird = Bird::new(mtm);
+    for mood in Mood::ALL {
+        bird.set_mood(mood);
+        let dir = dir.join(mood.name());
+        fs::create_dir_all(&dir)?;
 
-    fs::write(dir.join("perched.png"), png_bytes(bird.perched())?)?;
-    for (index, frame) in bird.frames_ref().flaps.iter().enumerate() {
-        fs::write(dir.join(format!("flap_{index}.png")), png_bytes(frame)?)?;
+        fs::write(dir.join("perched.png"), png_bytes(bird.perched())?)?;
+        for (index, frame) in bird.flaps().iter().enumerate() {
+            fs::write(dir.join(format!("flap_{index}.png")), png_bytes(frame)?)?;
+        }
+        fs::write(dir.join("sheet.png"), png_bytes(&contact_sheet(&bird))?)?;
     }
-    fs::write(dir.join("sheet.png"), png_bytes(&contact_sheet(&bird))?)
+    Ok(())
 }
 
 /// Draws all frames side by side at [`SHEET_SCALE`], black on white, without smoothing.
@@ -307,25 +450,24 @@ fn with_focus(image: &NSImage, draw: impl FnOnce()) {
 }
 
 /// Draws the bird in flight with the wing at `pose`.
-fn draw_flying(pose: FlapPose) {
+fn draw_flying(look: Look, pose: FlapPose) {
     let center = (BODY_CENTER.0, BODY_CENTER.1 + pose.bob);
     with_transform(&translation(center), || {
-        draw_body();
+        draw_body(look);
         draw_wing(pose.wing_deg, pose.wing_reach);
+        if look.sweat {
+            draw_sweat(look);
+        }
     });
 }
 
-/// Draws the bird sitting on a branch, wing folded along the body.
-fn draw_perched() {
-    let branch = NSBezierPath::bezierPath();
-    branch.moveToPoint(NSPoint::new(0.5, BRANCH_Y));
-    branch.lineToPoint(NSPoint::new(CANVAS_WIDTH - 0.5, BRANCH_Y));
-    // A short twig pointing back-down, so the line reads as a branch.
-    branch.moveToPoint(NSPoint::new(5.0, BRANCH_Y));
-    branch.lineToPoint(NSPoint::new(2.5, BRANCH_Y - 1.6));
-    branch.setLineWidth(BRANCH_WIDTH);
-    branch.setLineCapStyle(NSLineCapStyle::Round);
-    branch.stroke();
+/// Draws the bird sitting on its perch in `mood`, wing folded along the body.
+fn draw_perched(mood: Mood) {
+    if mood == Mood::Charging {
+        draw_cable();
+    } else {
+        draw_branch();
+    }
 
     let legs = NSBezierPath::bezierPath();
     for x in [9.6, 12.2] {
@@ -335,18 +477,107 @@ fn draw_perched() {
     legs.setLineWidth(1.0);
     legs.stroke();
 
-    let pose = translation(PERCH_BODY_CENTER);
-    pose.rotateByDegrees(PERCH_TILT_DEG);
+    let look = mood.look(true);
+    let (center, tilt) = match mood {
+        Mood::Ruffled => (PUFFED_PERCH_BODY_CENTER, PERCH_TILT_DEG),
+        Mood::Sleepy => (PERCH_BODY_CENTER, SLEEPY_TILT_DEG),
+        Mood::Calm | Mood::Hot | Mood::Charging => (PERCH_BODY_CENTER, PERCH_TILT_DEG),
+    };
+    let pose = translation(center);
+    pose.rotateByDegrees(tilt);
     with_transform(&pose, || {
-        draw_body();
+        draw_body(look);
         draw_wing(-8.0, 0.85);
+        if look.sweat {
+            draw_sweat(look);
+        }
     });
+    if mood == Mood::Sleepy {
+        draw_snore();
+    }
+}
+
+/// A small "z" above the sleeping head.
+fn draw_snore() {
+    let (x, y) = SNORE_ORIGIN;
+    let snore = NSBezierPath::bezierPath();
+    snore.moveToPoint(NSPoint::new(x, y + SNORE_SIZE));
+    snore.lineToPoint(NSPoint::new(x + SNORE_SIZE, y + SNORE_SIZE));
+    snore.lineToPoint(NSPoint::new(x, y));
+    snore.lineToPoint(NSPoint::new(x + SNORE_SIZE, y));
+    snore.setLineWidth(SNORE_WIDTH);
+    snore.setLineJoinStyle(NSLineJoinStyle::Miter);
+    snore.setLineCapStyle(NSLineCapStyle::Butt);
+    snore.stroke();
+}
+
+/// The branch: a line across the canvas with a short twig.
+fn draw_branch() {
+    let branch = NSBezierPath::bezierPath();
+    branch.moveToPoint(NSPoint::new(0.5, BRANCH_Y));
+    branch.lineToPoint(NSPoint::new(CANVAS_WIDTH - 0.5, BRANCH_Y));
+    // A short twig pointing back-down, so the line reads as a branch.
+    branch.moveToPoint(NSPoint::new(5.0, BRANCH_Y));
+    branch.lineToPoint(NSPoint::new(2.5, BRANCH_Y - 1.6));
+    branch.setLineWidth(BRANCH_WIDTH);
+    branch.setLineCapStyle(NSLineCapStyle::Round);
+    branch.stroke();
+}
+
+/// The charging perch: a thin, slightly sagging cable with a lightning bolt under the beak.
+fn draw_cable() {
+    let cable = NSBezierPath::bezierPath();
+    cable.moveToPoint(NSPoint::new(0.5, CABLE_END_Y));
+    cable.curveToPoint_controlPoint1_controlPoint2(
+        NSPoint::new(CABLE_END_X, CABLE_END_Y),
+        NSPoint::new(7.0, CABLE_SAG_Y),
+        NSPoint::new(14.0, CABLE_SAG_Y),
+    );
+    cable.setLineWidth(CABLE_WIDTH);
+    cable.setLineCapStyle(NSLineCapStyle::Round);
+    cable.stroke();
+
+    let bolt = polygon(&BOLT.map(|(x, y)| (x + BOLT_ORIGIN.0, y + BOLT_ORIGIN.1)));
+    with_compositing(NSCompositingOperation::Clear, || {
+        bolt.setLineWidth(HALO_WIDTH * 2.0);
+        bolt.setLineJoinStyle(NSLineJoinStyle::Round);
+        bolt.stroke();
+    });
+    bolt.fill();
+}
+
+/// A sweat drop flying back off the forehead, with a transparent halo so it never merges
+/// with the wing or the body.
+fn draw_sweat(look: Look) {
+    let (head_x, head_y) = look.head_offset;
+    let (x, y) = (head_x + SWEAT_OFFSET.0, head_y + SWEAT_OFFSET.1);
+    let drop = oval((x, y), SWEAT_RADIUS, SWEAT_RADIUS);
+    // The pointed end points straight up, a classic teardrop.
+    let tip = polygon(&[
+        (x - SWEAT_RADIUS * 0.9, y + SWEAT_RADIUS * 0.45),
+        (x - SWEAT_RADIUS * 0.2, y + SWEAT_RADIUS * 2.3),
+        (x + SWEAT_RADIUS * 0.9, y + SWEAT_RADIUS * 0.45),
+    ]);
+    drop.appendBezierPath(&tip);
+    with_compositing(NSCompositingOperation::Clear, || {
+        drop.setLineWidth(HALO_WIDTH * 2.0);
+        drop.stroke();
+        tip.setLineWidth(HALO_WIDTH * 2.0);
+        tip.setLineJoinStyle(NSLineJoinStyle::Round);
+        tip.stroke();
+    });
+    drop.fill();
 }
 
 /// Draws tail, body, head, beak and the punched-out eye around the origin.
-fn draw_body() {
-    let (half_w, half_h) = (BODY_SIZE.0 / 2.0, BODY_SIZE.1 / 2.0);
+fn draw_body(look: Look) {
+    let (half_w, half_h) = (look.body.0 / 2.0, look.body.1 / 2.0);
     oval((0.0, 0.0), half_w, half_h).fill();
+    if look.ruffled {
+        for angle in BACK_SPIKES_DEG {
+            spike((0.0, 0.0), (half_w, half_h), angle).fill();
+        }
+    }
 
     let tail = NSBezierPath::bezierPath();
     tail.moveToPoint(NSPoint::new(-half_w + 2.0, 1.6));
@@ -357,21 +588,84 @@ fn draw_body() {
     tail.closePath();
     tail.fill();
 
-    let head = HEAD_OFFSET;
-    oval(head, HEAD_RADIUS, HEAD_RADIUS).fill();
+    let head = look.head_offset;
+    let radius = look.head_radius;
+    oval(head, radius, radius).fill();
+    if look.ruffled {
+        for angle in HEAD_SPIKES_DEG {
+            spike(head, (radius, radius), angle).fill();
+        }
+    }
 
-    let beak_base = head.0 + HEAD_RADIUS - 0.6;
-    let beak = NSBezierPath::bezierPath();
-    beak.moveToPoint(NSPoint::new(beak_base, head.1 + BEAK_HALF_HEIGHT));
-    beak.lineToPoint(NSPoint::new(beak_base + BEAK_LENGTH, head.1 - 0.2));
-    beak.lineToPoint(NSPoint::new(beak_base, head.1 - BEAK_HALF_HEIGHT));
-    beak.closePath();
+    let beak_base = head.0 + radius - 0.6;
+    let beak = if look.beak_open {
+        // Upper and lower halves parted around the mouth corner.
+        polygon(&[
+            (beak_base, head.1 + BEAK_HALF_HEIGHT + 0.2),
+            (beak_base + BEAK_LENGTH, head.1 + 0.5),
+            (beak_base + 0.7, head.1 - 0.3),
+            (beak_base + BEAK_LENGTH - 0.6, head.1 - 2.3),
+            (beak_base - 0.2, head.1 - BEAK_HALF_HEIGHT - 0.4),
+        ])
+    } else {
+        polygon(&[
+            (beak_base, head.1 + BEAK_HALF_HEIGHT),
+            (beak_base + BEAK_LENGTH, head.1 - 0.2),
+            (beak_base, head.1 - BEAK_HALF_HEIGHT),
+        ])
+    };
     beak.fill();
 
     let eye = (head.0 + EYE_OFFSET.0, head.1 + EYE_OFFSET.1);
     with_compositing(NSCompositingOperation::Clear, || {
-        oval(eye, EYE_RADIUS, EYE_RADIUS).fill();
+        if look.eye_shut {
+            // A short downward arc: a closed, sleeping eye.
+            let lid = NSBezierPath::bezierPath();
+            lid.moveToPoint(NSPoint::new(eye.0 - 1.1, eye.1 + 0.2));
+            lid.curveToPoint_controlPoint1_controlPoint2(
+                NSPoint::new(eye.0 + 1.1, eye.1 + 0.2),
+                NSPoint::new(eye.0 - 0.6, eye.1 - 0.7),
+                NSPoint::new(eye.0 + 0.6, eye.1 - 0.7),
+            );
+            lid.setLineWidth(SHUT_EYE_WIDTH);
+            lid.setLineCapStyle(NSLineCapStyle::Round);
+            lid.stroke();
+        } else {
+            oval(eye, EYE_RADIUS, EYE_RADIUS).fill();
+        }
     });
+}
+
+/// A feather spike on the edge of the oval at `center` with half sizes `half`: based on the
+/// edge around `angle_deg` (counter-clockwise from +x), leaning back towards the tail.
+fn spike(center: (f64, f64), half: (f64, f64), angle_deg: f64) -> Retained<NSBezierPath> {
+    let on_edge = |deg: f64, grow: f64| {
+        let rad = deg.to_radians();
+        (
+            center.0 + (half.0 + grow) * rad.cos(),
+            center.1 + (half.1 + grow) * rad.sin(),
+        )
+    };
+    polygon(&[
+        on_edge(angle_deg - SPIKE_HALF_BASE_DEG, -0.4),
+        on_edge(angle_deg + SPIKE_LEAN_DEG, SPIKE_LENGTH),
+        on_edge(angle_deg + SPIKE_HALF_BASE_DEG, -0.4),
+    ])
+}
+
+/// A closed path through `points`.
+fn polygon(points: &[(f64, f64)]) -> Retained<NSBezierPath> {
+    let path = NSBezierPath::bezierPath();
+    for (index, &(x, y)) in points.iter().enumerate() {
+        let point = NSPoint::new(x, y);
+        if index == 0 {
+            path.moveToPoint(point);
+        } else {
+            path.lineToPoint(point);
+        }
+    }
+    path.closePath();
+    path
 }
 
 /// Draws the wing from the shoulder, `angle_deg` above the backward horizontal, with a
