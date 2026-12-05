@@ -420,7 +420,7 @@ fn contact_sheet(bird: &Bird) -> Retained<NSImage> {
 }
 
 /// Encodes an image's bitmap as PNG.
-fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
+pub(crate) fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
     let encode_error = || io::Error::other("AppKit could not encode the frame as PNG");
     let tiff = image.TIFFRepresentation().ok_or_else(encode_error)?;
     let bitmap = NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(encode_error)?;
@@ -719,14 +719,14 @@ fn wing_path(angle_deg: f64, reach: f64) -> Retained<NSBezierPath> {
 }
 
 /// An oval path centred on `center`.
-fn oval(center: (f64, f64), half_width: f64, half_height: f64) -> Retained<NSBezierPath> {
+pub(crate) fn oval(center: (f64, f64), half_width: f64, half_height: f64) -> Retained<NSBezierPath> {
     let origin = NSPoint::new(center.0 - half_width, center.1 - half_height);
     let size = NSSize::new(half_width * 2.0, half_height * 2.0);
     NSBezierPath::bezierPathWithOvalInRect(NSRect::new(origin, size))
 }
 
 /// A transform that moves the origin to `offset`.
-fn translation(offset: (f64, f64)) -> Retained<NSAffineTransform> {
+pub(crate) fn translation(offset: (f64, f64)) -> Retained<NSAffineTransform> {
     let transform = NSAffineTransform::transform();
     transform.translateXBy_yBy(offset.0, offset.1);
     transform

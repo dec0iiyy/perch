@@ -15,12 +15,12 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSImageInterpolation, NSLineCapStyle, NSLineJoinStyle,
+    NSBezierPath, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageInterpolation,
+    NSLineCapStyle, NSLineJoinStyle,
 };
-use objc2_foundation::{NSAffineTransform, NSCopying, NSDictionary, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSAffineTransform, NSCopying, NSPoint, NSRect, NSSize};
 
-use crate::bird::Ink;
+use crate::bird::{Ink, oval, png_bytes, translation};
 
 /// Size of every frame in points, width × height.
 pub const PHOENIX_SIZE: (f64, f64) = (28.0, 18.0);
@@ -49,7 +49,6 @@ const HYSTERESIS: f64 = 0.03;
 
 impl Stage {
     /// Stage for CPU load 0.0..=1.0, with hysteresis around the thresholds so it doesn't flicker.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired into app.rs later"))]
     pub fn for_cpu(cpu: f64, current: Stage) -> Stage {
         if cpu.is_nan() {
             return current;
@@ -133,7 +132,6 @@ impl Phoenix {
     }
 
     /// Switches the ink; returns true when the ink changed.
-    #[expect(dead_code, reason = "wired into app.rs later")]
     pub fn set_ink(&mut self, ink: Ink) -> bool {
         std::mem::replace(&mut self.ink, ink) != ink
     }
@@ -147,20 +145,17 @@ impl Phoenix {
     }
 
     /// The loop for `stage` in the current ink, in playing order.
-    #[expect(dead_code, reason = "wired into app.rs later")]
     pub fn frames(&self, stage: Stage) -> &[Retained<NSImage>] {
         self.frames_for(self.ink, stage)
     }
 
     /// A still picture (the egg) for displays that can't show the animation.
-    #[expect(dead_code, reason = "wired into app.rs later")]
     pub fn still(&self) -> &NSImage {
         &self.frames_for(self.ink, Stage::Egg)[0]
     }
 
     /// Frame time for a stage at this load: the egg pulses slowly (~0.25 s), flight speeds up
     /// with load, blaze is fastest (floor 0.07 s).
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired into app.rs later"))]
     pub fn frame_interval(stage: Stage, cpu: f64) -> Duration {
         let load = if cpu.is_nan() { 0.0 } else { cpu.clamp(0.0, 1.0) };
         let seconds = match stage {
@@ -650,13 +645,6 @@ fn point((x, y): (f64, f64)) -> NSPoint {
     NSPoint::new(x, y)
 }
 
-/// An oval path centred on `center`.
-fn oval(center: (f64, f64), half_width: f64, half_height: f64) -> Retained<NSBezierPath> {
-    let origin = NSPoint::new(center.0 - half_width, center.1 - half_height);
-    let size = NSSize::new(half_width * 2.0, half_height * 2.0);
-    NSBezierPath::bezierPathWithOvalInRect(NSRect::new(origin, size))
-}
-
 /// An oval rotated by `degrees` around its centre.
 fn tilted_oval(center: (f64, f64), half_width: f64, half_height: f64, degrees: f64) -> Retained<NSBezierPath> {
     let path = oval(center, half_width, half_height);
@@ -772,13 +760,6 @@ fn rotate_around(path: &NSBezierPath, center: (f64, f64), degrees: f64) {
     path.transformUsingAffineTransform(&transform);
 }
 
-/// A transform that moves the origin to `offset`.
-fn translation(offset: (f64, f64)) -> Retained<NSAffineTransform> {
-    let transform = NSAffineTransform::transform();
-    transform.translateXBy_yBy(offset.0, offset.1);
-    transform
-}
-
 // ---------------------------------------------------------------------------------------------
 // Rendering
 
@@ -885,17 +866,6 @@ fn contact_sheet(phoenix: &Phoenix, stage: Stage) -> Retained<NSImage> {
             }
         }
     })
-}
-
-/// Encodes an image's bitmap as PNG.
-fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
-    let encode_error = || io::Error::other("AppKit could not encode the frame as PNG");
-    let tiff = image.TIFFRepresentation().ok_or_else(encode_error)?;
-    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(encode_error)?;
-    // SAFETY: an empty dictionary trivially has keys and values of the expected types.
-    let png = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
-        .ok_or_else(encode_error)?;
-    Ok(png.to_vec())
 }
 
 #[cfg(test)]

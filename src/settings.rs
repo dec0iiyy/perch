@@ -41,6 +41,28 @@ impl Motion {
     }
 }
 
+/// Who sits in the menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skin {
+    Bird = 0,
+    Phoenix = 1,
+}
+
+impl Skin {
+    pub const ALL: [Self; 2] = [Self::Bird, Self::Phoenix];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Bird => "Bird",
+            Self::Phoenix => "Phoenix",
+        }
+    }
+
+    pub fn from_tag(tag: isize) -> Self {
+        Self::ALL.into_iter().find(|s| *s as isize == tag).unwrap_or(Self::Bird)
+    }
+}
+
 /// Something that can be shown or hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Show {
@@ -127,7 +149,7 @@ impl Show {
             Self::BarLetters => "Letters",
             Self::BarOneLine => "One Line",
             Self::BarNumbers => "Numbers",
-            Self::Moods => "Moods",
+            Self::Moods => "Bird Moods",
             Self::Network => "Network",
             Self::Disk => "Disk",
             Self::Battery => "Battery",
@@ -170,12 +192,14 @@ impl Show {
 }
 
 const MOTION_KEY: &str = "motion";
+const SKIN_KEY: &str = "skin";
 /// Bit set of [`Show`] items the user flipped from their default; unset means all defaults.
 const FLIPPED_KEY: &str = "hidden";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     pub motion: Motion,
+    pub skin: Skin,
     flipped: i64,
 }
 
@@ -189,7 +213,9 @@ impl Settings {
             Motion::Smooth
         };
         let flipped = defaults.integerForKey(&NSString::from_str(FLIPPED_KEY)) as i64;
-        Self { motion, flipped }
+        // An unset key reads as 0, the bird.
+        let skin = Skin::from_tag(defaults.integerForKey(&NSString::from_str(SKIN_KEY)));
+        Self { motion, skin, flipped }
     }
 
     pub fn shows(&self, what: Show) -> bool {
@@ -206,6 +232,11 @@ impl Settings {
         self.flipped ^= what.bit();
         NSUserDefaults::standardUserDefaults()
             .setInteger_forKey(self.flipped as isize, &NSString::from_str(FLIPPED_KEY));
+    }
+
+    pub fn set_skin(&mut self, skin: Skin) {
+        self.skin = skin;
+        NSUserDefaults::standardUserDefaults().setInteger_forKey(skin as isize, &NSString::from_str(SKIN_KEY));
     }
 
     pub fn set_motion(&mut self, motion: Motion) {

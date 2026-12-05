@@ -4,11 +4,17 @@
   <source media="(prefers-color-scheme: dark)" srcset="assets/bird-dark.gif">
   <img src="assets/bird-light.gif" width="120" alt="perch's bird flapping">
 </picture>
+&nbsp;&nbsp;&nbsp;
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/phoenix-dark.gif">
+  <img src="assets/phoenix-light.gif" width="132" alt="the phoenix skin: egg, hatching, flight, blaze">
+</picture>
 
 # perch
 
 **A tiny macOS menu-bar monitor in Rust.**<br>
-A bird sits on a branch while your Mac idles and flaps faster the harder the CPU works.
+A bird sits on a branch while your Mac idles and flaps faster the harder the CPU works.<br>
+Or a phoenix that hatches from its egg and bursts into flames under load.
 
 [![Release](https://img.shields.io/github/v/release/dec0iiyy/perch?style=flat-square)](https://github.com/dec0iiyy/perch/releases/latest)
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black?style=flat-square&logo=apple)
@@ -36,13 +42,13 @@ pressure, not by how full RAM looks.
 Click either one to open the menu:
 
 ```
- CPU            ▂▃▅▃▂▁▂  12%
+ CPU            ╱╲_╱‾╲_  12%
    E 20% · 1.0 GHz    P 9% · 3.2 GHz
- GPU            ▁▁▁▂▁▁▁   3%
+ GPU            ______╱   3%
    0.4 GHz
- Power          ▃▄▃▂▂▃▄  4.2 W
+ Power          _╱‾╲__╱  4.2 W
    CPU 1.3 W · GPU 0.2 W · ANE 0.0 W
- Memory         ▅▅▅▅▆▆▆  61%
+ Memory         ‾‾‾‾‾‾‾  61%
    15 GB of 24 GB · pressure 22% · swap 1.1 GB
  Temperature                48°
    GPU 41°
@@ -64,17 +70,19 @@ Click either one to open the menu:
  Quit perch                     ⌘Q
 ```
 
-This is a sketch of the layout with made-up numbers. The real menu also has SF Symbols next
-to each row and app icons in the Top lists.
+This is a sketch of the layout with made-up numbers. The real menu draws the charts as colored
+area graphs and has SF Symbols next to each row and app icons in the Top lists.
 
 ## Features
 
 | | |
 |---|---|
 | 🐦 **The bird** | Sits still below 4 % CPU and flaps faster as load grows, up to 12.5 fps. Stays still while the display sleeps. Switches between black and white to match the menu bar. |
-| 📊 **Details** | CPU per core cluster with frequencies, GPU, power split (CPU, GPU, ANE), memory, pressure and swap, temperatures and fans, network, disk, battery, uptime. Sparklines for CPU, GPU, power and memory. |
+| 🎭 **Moods** | The bird pants when the CPU runs hot, puffs up under memory pressure, sits on a cable while charging and dozes off at night when the Mac is idle. |
+| 🔥 **Phoenix** | A second character: a glowing egg at rest, a hatching egg under light load, a flying phoenix under medium load and a blazing one with a trail of sparks under heavy load. |
+| 📊 **Details** | CPU per core cluster with frequencies, GPU, power split (CPU, GPU, ANE), memory, pressure and swap, temperatures and fans, network, disk, battery, uptime. Charts of the last 40 samples for CPU, GPU, power and memory. |
 | 🔥 **Top lists** | Processes grouped by app, so 30 browser helpers are one row. Each row has Quit and Force Quit. A list holds still while the pointer is on it, so the row can't change under your click. |
-| ⚙️ **Settings** | Choose what the menu bar and the menu show. Bird motion: Smooth, Calm or Still. Launch at Login. Choices are saved in `NSUserDefaults`. |
+| ⚙️ **Settings** | Turn the numbers off or pick them (CPU, GPU, power, memory, temperature), drop the letters, put everything on one line. Choose what the menu shows, the character and its moods, motion (Smooth, Calm or Still), Launch at Login. Choices are saved in `NSUserDefaults`. |
 
 ## Why it's light
 
@@ -88,6 +96,9 @@ A monitor shouldn't be the thing it reports on.
 - **Sampling is cheap.** Hardware metrics come from [macmon](https://github.com/vladkens/macmon)
   and need no sudo. They refresh every 2 s while the menu is closed and every second while it
   is open. Processes are sampled only while the menu is open.
+- **Other displays aren't left empty.** The animation plays only on the display whose menu bar
+  is active, so the button also holds a still picture for the others; on the active display a
+  layer with a source-out Core Image filter cuts it out under the animation.
 - **Nothing is redrawn for nothing.** The label is redrawn only when its text changes, and the
   bird's item has a fixed width.
 - **Plain AppKit** through [objc2](https://github.com/madsmtm/objc2): no event-loop framework,
@@ -95,7 +106,11 @@ A monitor shouldn't be the thing it reports on.
 
 ## Install
 
-Download `perch-*.zip` from the [latest release](https://github.com/dec0iiyy/perch/releases/latest)
+```sh
+brew install --cask dec0iiyy/tap/perch
+```
+
+Or download `perch-*.zip` from the [latest release](https://github.com/dec0iiyy/perch/releases/latest)
 and move `perch.app` to `/Applications`. The app is ad-hoc signed and not notarized, so clear
 the quarantine flag once:
 
@@ -112,7 +127,8 @@ scripts/bundle.sh                   # builds target/perch.app
 cp -R target/perch.app /Applications/
 ```
 
-Launch at Login needs the `.app` bundle. `perch --frames <dir>` writes the bird's frames as PNGs.
+Launch at Login needs the `.app` bundle. `perch --frames <dir>` and `perch --phoenix-frames <dir>` write the
+characters' frames as PNGs. `scripts/release.sh` publishes a release and updates the Homebrew cask.
 
 ## Credits
 

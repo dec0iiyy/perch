@@ -20,9 +20,10 @@ use objc2_foundation::{
 
 use crate::bird::{BIRD_SIZE, Bird, Ink, Mood};
 use crate::label::{Label, Level, Line, Seg};
+use crate::phoenix::{PHOENIX_SIZE, Phoenix, Stage};
 use crate::procs::{self, Group, Procs};
 use crate::runner::Runner;
-use crate::settings::{Motion, Settings, Show};
+use crate::settings::{Motion, Settings, Show, Skin};
 use crate::style::{self, Style};
 use crate::{fmt, login};
 
@@ -65,6 +66,15 @@ impl List {
     }
 }
 
+/// Which frames the runner is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clip {
+    Bird,
+    Phoenix(Stage),
+    /// The frames were redrawn (ink or mood); play again whatever is due.
+    Stale,
+}
+
 /// A "Top" list: its header, fixed menu slots and the groups currently shown in them.
 struct Rows {
     header: Retained<NSMenuItem>,
@@ -86,6 +96,12 @@ pub struct State {
     /// Last CPU load, 0.0..=1.0; drives the flapping speed.
     cpu: f64,
     bird: Bird,
+    phoenix: Phoenix,
+    /// The phoenix's stage, kept for hysteresis.
+    stage: Stage,
+    clip: Clip,
+    /// Skin and mood the still image for other displays was made from.
+    fallback: Option<(Skin, Mood)>,
     bird_item: Retained<NSStatusItem>,
     stats_item: Retained<NSStatusItem>,
     label: Label,
@@ -97,6 +113,7 @@ pub struct State {
     top_mem: Rows,
     show_items: Vec<Retained<NSMenuItem>>,
     motion_items: Vec<Retained<NSMenuItem>>,
+    skin_items: Vec<Retained<NSMenuItem>>,
     login_item: Retained<NSMenuItem>,
     /// App icons by group name; a group without an app gets the generic one.
     icons: HashMap<String, Retained<NSImage>>,
@@ -219,7 +236,18 @@ impl State {
         toggles(None, &Show::BAR_LOOK);
         toggles(Some("Details"), &Show::DETAILS);
         toggles(Some("Lists"), &Show::LISTS);
-        toggles(Some("Bird"), &[Show::Moods]);
+        settings_menu.addItem(&header(mtm, "Character"));
+        let skin_items: Vec<_> = Skin::ALL
+            .into_iter()
+            .map(|skin| {
+                let it = item(mtm, skin.title(), Some(sel!(setSkin:)));
+                it.setTag(skin as isize);
+                settings_menu.addItem(&it);
+                it
+            })
+            .collect();
+        toggles(None, &[Show::Moods]);
+        settings_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let motion_items: Vec<_> = Motion::ALL
             .into_iter()
             .map(|m| {
@@ -259,16 +287,22 @@ impl State {
             .map_err(|e| eprintln!("perch: no hardware metrics: {e}"))
             .ok();
         let mut bird = Bird::new(mtm);
+        let mut phoenix = Phoenix::new(mtm);
         let button = bird_item.button(mtm).expect("a fresh status item has a button");
-        bird.set_ink(ink_for(&button));
-        let runner = Runner::new(button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
-        runner.show_still(bird.perched());
-        runner.set_fallback(bird.perched());
+        let ink = ink_for(&button);
+        bird.set_ink(ink);
+        phoenix.set_ink(ink);
+        let (width, height) = skin_size(settings.skin);
+        let runner = Runner::new(button, BIRD_ITEM_WIDTH, width, height);
 
         let state = Self {
             sampler,
             cpu: 0.0,
             bird,
+            phoenix,
+            stage: Stage::Egg,
+            clip: Clip::Stale,
+            fallback: None,
             bird_item,
             stats_item,
             label: Label::new(),
@@ -280,6 +314,7 @@ impl State {
             top_mem,
             show_items,
             motion_items,
+            skin_items,
             login_item,
             icons: HashMap::new(),
             history: History::default(),
@@ -304,6 +339,9 @@ impl State {
             let bar_part = Show::BAR.contains(&show) || Show::BAR_LOOK.contains(&show);
             it.setEnabled(numbers || !bar_part);
         }
+        for it in &self.skin_items {
+            it.setState(on_off(Skin::from_tag(it.tag()) == self.settings.skin));
+        }
         for it in &self.motion_items {
             it.setState(on_off(Motion::from_tag(it.tag()) == self.settings.motion));
         }
@@ -323,6 +361,21 @@ impl State {
             }
         }
         self.stats_item.setVisible(self.settings.shows_numbers());
+    }
+
+    /// The picture shown when nothing moves.
+    fn still(&self) -> &NSImage {
+        match self.settings.skin {
+            Skin::Bird => self.bird.perched(),
+            Skin::Phoenix => self.phoenix.still(),
+        }
+    }
+
+    fn frames(&self) -> &[Retained<NSImage>] {
+        match self.clip {
+            Clip::Phoenix(stage) => self.phoenix.frames(stage),
+            Clip::Bird | Clip::Stale => self.bird.flaps(),
+        }
     }
 
     fn rows(&self, list: List) -> &Rows {
@@ -641,6 +694,14 @@ fn is_night() -> bool {
     !(7..23).contains(&hour)
 }
 
+/// Canvas of a skin, in points.
+fn skin_size(skin: Skin) -> (f64, f64) {
+    match skin {
+        Skin::Bird => BIRD_SIZE,
+        Skin::Phoenix => PHOENIX_SIZE,
+    }
+}
+
 /// Frames per second for a frame time.
 fn fps(frame: Duration) -> f64 {
     1.0 / frame.as_secs_f64()
@@ -726,6 +787,20 @@ define_class!(
             self.retime_flaps();
         }
 
+        #[unsafe(method(setSkin:))]
+        fn set_skin(&self, sender: &NSMenuItem) {
+            {
+                let mut st = self.ivars().borrow_mut();
+                let skin = Skin::from_tag(sender.tag());
+                st.settings.set_skin(skin);
+                let (width, height) = skin_size(skin);
+                st.runner.set_size(width, height);
+                st.clip = Clip::Stale;
+                st.sync_settings();
+            }
+            self.retime_flaps();
+        }
+
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, _sender: Option<&AnyObject>) {
             if let Err(e) = login::set_enabled(!login::is_enabled()) {
@@ -794,50 +869,71 @@ impl Delegate {
         {
             let mut st = self.ivars().borrow_mut();
             let metrics = st.sampler.as_mut().and_then(|s| s.get_metrics_now().ok());
-            let mut mood_changed = false;
+            let mut redrawn = false;
             if let Some(m) = metrics {
                 st.show_metrics(mtm, &m);
                 st.mood = mood(&m, &st.settings, st.mood);
                 let mood = st.mood;
-                mood_changed = st.bird.set_mood(mood);
+                redrawn = st.bird.set_mood(mood) && st.settings.skin == Skin::Bird;
             }
             if st.menu_open {
                 st.show_processes();
             }
-            if mood_changed {
-                st.runner.set_fallback(st.bird.perched());
-            }
             // Follow light/dark menu bar changes (wallpaper, appearance switch).
-            let ink_changed = st
-                .bird_item
-                .button(mtm)
-                .is_some_and(|button| st.bird.set_ink(ink_for(&button)));
-            if mood_changed || ink_changed {
-                match st.flapping {
-                    Some(frame) => st.runner.play(st.bird.flaps(), fps(frame)),
-                    None => st.runner.show_still(st.bird.perched()),
-                }
+            if let Some(button) = st.bird_item.button(mtm) {
+                let ink = ink_for(&button);
+                let bird = st.bird.set_ink(ink);
+                let phoenix = st.phoenix.set_ink(ink);
+                redrawn |= match st.settings.skin {
+                    Skin::Bird => bird,
+                    Skin::Phoenix => phoenix,
+                };
+            }
+            if redrawn {
+                st.clip = Clip::Stale;
             }
         }
         self.retime_flaps();
     }
 
-    /// Starts, stops or re-paces the flap animation for the current CPU load.
+    /// Starts, stops or re-paces the animation for the current CPU load and skin.
     fn retime_flaps(&self) {
         let mut st = self.ivars().borrow_mut();
         // Nobody sees the bird while the display sleeps.
-        let want = match st.settings.motion.min_interval() {
-            Some(floor) if !display_asleep() => Bird::frame_interval(st.cpu).map(|d| d.max(floor)),
-            _ => None,
+        let floor = st.settings.motion.min_interval().filter(|_| !display_asleep());
+        let (clip, want) = match st.settings.skin {
+            Skin::Bird => (
+                Clip::Bird,
+                floor.and_then(|f| Bird::frame_interval(st.cpu).map(|d| d.max(f))),
+            ),
+            Skin::Phoenix => {
+                let stage = Stage::for_cpu(st.cpu, st.stage);
+                st.stage = stage;
+                (
+                    Clip::Phoenix(stage),
+                    floor.map(|f| Phoenix::frame_interval(stage, st.cpu).max(f)),
+                )
+            }
         };
+        let replay = clip != st.clip;
+        st.clip = clip;
+
+        let look = (st.settings.skin, st.mood);
+        if st.fallback != Some(look) {
+            st.runner.set_fallback(st.still());
+            st.fallback = Some(look);
+        }
+
         match (want, st.flapping) {
-            (None, None) => {}
-            (None, Some(_)) => st.runner.show_still(st.bird.perched()),
-            (Some(want), None) => st.runner.play(st.bird.flaps(), fps(want)),
-            (Some(want), Some(cur)) if (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK => {
+            (None, None) if !replay => {}
+            (None, _) => st.runner.show_still(st.still()),
+            (Some(want), Some(cur))
+                if !replay && (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK =>
+            {
                 return;
             }
-            (Some(want), Some(_)) => st.runner.set_fps(fps(want)),
+            (Some(want), Some(_)) if !replay => st.runner.set_fps(fps(want)),
+            (Some(want), _) => st.runner.play(st.frames(), fps(want)),
         }
         st.flapping = want;
     }

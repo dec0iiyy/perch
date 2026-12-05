@@ -29,6 +29,8 @@ const KEY: &str = "flap";
 /// The bird's layer inside the status bar button.
 pub struct Runner {
     button: Retained<NSStatusBarButton>,
+    item_width: f64,
+    eraser: Retained<CALayer>,
     layer: Retained<CALayer>,
 }
 
@@ -46,9 +48,8 @@ fn as_object(image: &NSImage) -> &AnyObject {
 
 /// A layer that erases whatever the button drew beneath it: a source-out composite against an
 /// opaque image leaves nothing behind.
-fn eraser(frame: CGRect) -> Retained<CALayer> {
+fn eraser() -> Retained<CALayer> {
     let layer = CALayer::layer();
-    layer.setFrame(frame);
     // SAFETY: plain Core Image constructors; `inputBackgroundImage` is a CIImage-valued key of
     // CISourceOutCompositing, and a CALayer on macOS takes CIFilters as background filters.
     unsafe {
@@ -67,20 +68,35 @@ impl Runner {
     /// Adds the layer to `button`, sized `width` × `height` points and centered in `item_width`.
     pub fn new(button: Retained<NSStatusBarButton>, item_width: f64, width: f64, height: f64) -> Self {
         button.setWantsLayer(true);
-        let bar_height = button.bounds().size.height;
+        let eraser = eraser();
+        let layer = CALayer::layer();
+        layer.setContentsScale(2.0);
+        if let Some(host) = button.layer() {
+            host.addSublayer(&eraser);
+            host.addSublayer(&layer);
+        }
+        let runner = Self {
+            button,
+            item_width,
+            eraser,
+            layer,
+        };
+        runner.set_size(width, height);
+        runner
+    }
+
+    /// Resizes the picture to `width` × `height` points, centered in the item.
+    pub fn set_size(&self, width: f64, height: f64) {
+        let bar_height = self.button.bounds().size.height;
         let origin = CGPoint::new(
-            ((item_width - width) / 2.0).round(),
+            ((self.item_width - width) / 2.0).round(),
             ((bar_height - height) / 2.0).round(),
         );
         let frame = CGRect::new(origin, CGSize::new(width, height));
-        let layer = CALayer::layer();
-        layer.setFrame(frame);
-        layer.setContentsScale(2.0);
-        if let Some(host) = button.layer() {
-            host.addSublayer(&eraser(frame));
-            host.addSublayer(&layer);
-        }
-        Self { button, layer }
+        quietly(|| {
+            self.eraser.setFrame(frame);
+            self.layer.setFrame(frame);
+        });
     }
 
     /// The still image other displays show; only its alpha matters, it is drawn as a template.
