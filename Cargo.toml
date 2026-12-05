@@ -19,7 +19,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "block2", "objc2-core-foundation",
     "NSAffineTransform", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError",
-    "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer", "NSURL",
+    "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer", "NSURL", "NSUserDefaults",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
 objc2-service-management = "0.3"

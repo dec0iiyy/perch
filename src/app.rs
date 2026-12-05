@@ -15,7 +15,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_foundation::{
     NSArray,
-    NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
+    NSObject, NSObjectProtocol, NSRunLoop, NSUserDefaults, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 
 use crate::bird::{Bird, Ink};
@@ -23,6 +23,8 @@ use crate::label::{Label, Level, Line, Seg};
 use crate::procs::{self, Group, Procs};
 use crate::{fmt, login};
 
+/// Fixed width of the bird item: a fixed length spares the menu bar a relayout per frame.
+const BIRD_ITEM_WIDTH: f64 = 30.0;
 /// Base timer period in seconds.
 const TICK_SECS: f64 = 1.0;
 /// With the menu closed, metrics refresh every this many ticks.
@@ -34,6 +36,55 @@ const NAME_MAX: usize = 32;
 /// Animation timer is rebuilt only when the wanted frame time drifts this much (ratio).
 const RETIME_SLACK: f64 = 0.15;
 const ACTIVITY_MONITOR: &str = "/System/Applications/Utilities/Activity Monitor.app";
+
+/// How lively the bird is. On macOS 26 every frame costs ~0.7 % CPU (the menu bar snapshots
+/// the status item), so the cap on frames per second is the whole price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Smooth = 0,
+    Light = 1,
+    Off = 2,
+}
+
+impl Motion {
+    const ALL: [Self; 3] = [Self::Smooth, Self::Light, Self::Off];
+    const KEY: &str = "motion";
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Smooth => "Smooth (up to 12 fps)",
+            Self::Light => "Light (up to 5 fps)",
+            Self::Off => "Off",
+        }
+    }
+
+    /// Shortest frame time allowed, or None for no animation.
+    fn min_interval(self) -> Option<Duration> {
+        match self {
+            Self::Smooth => Some(Duration::ZERO),
+            Self::Light => Some(Duration::from_millis(200)),
+            Self::Off => None,
+        }
+    }
+
+    fn from_tag(tag: isize) -> Self {
+        Self::ALL.into_iter().find(|m| *m as isize == tag).unwrap_or(Self::Light)
+    }
+
+    fn load() -> Self {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str(Self::KEY);
+        // Unset reads as 0 (Smooth); store Light as the default instead.
+        if defaults.objectForKey(&key).is_none() {
+            return Self::Light;
+        }
+        Self::from_tag(defaults.integerForKey(&key))
+    }
+
+    fn save(self) {
+        NSUserDefaults::standardUserDefaults().setInteger_forKey(self as isize, &NSString::from_str(Self::KEY));
+    }
+}
 
 /// Which "Top" list a process row belongs to; encoded into the menu item tag.
 #[derive(Debug, Clone, Copy)]
@@ -72,6 +123,8 @@ pub struct State {
     top_cpu: Rows,
     top_mem: Rows,
     login_item: Retained<NSMenuItem>,
+    motion: Motion,
+    motion_items: Vec<Retained<NSMenuItem>>,
     procs: Procs,
     menu_open: bool,
     ticks: u64,
@@ -115,7 +168,7 @@ impl State {
         let bar = NSStatusBar::systemStatusBar();
         // New status items appear to the left of older ones: numbers first, then the bird.
         let stats_item = bar.statusItemWithLength(NSVariableStatusItemLength);
-        let bird_item = bar.statusItemWithLength(NSVariableStatusItemLength);
+        let bird_item = bar.statusItemWithLength(BIRD_ITEM_WIDTH);
 
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
@@ -134,6 +187,21 @@ impl State {
         let top_mem = rows("Top memory", List::Mem);
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let motion = Motion::load();
+        let motion_menu = NSMenu::new(mtm);
+        motion_menu.setAutoenablesItems(false);
+        let motion_items: Vec<_> = Motion::ALL
+            .into_iter()
+            .map(|m| {
+                let it = item(mtm, m.title(), Some(sel!(setMotion:)));
+                it.setTag(m as isize);
+                motion_menu.addItem(&it);
+                it
+            })
+            .collect();
+        let motion_parent = item(mtm, "Animation", None);
+        motion_parent.setSubmenu(Some(&motion_menu));
+        menu.addItem(&motion_parent);
         menu.addItem(&item(mtm, "Open Activity Monitor", Some(sel!(openActivityMonitor:))));
         let login_item = if login::is_bundled() {
             item(mtm, "Launch at Login", Some(sel!(toggleLogin:)))
@@ -170,10 +238,19 @@ impl State {
             top_cpu,
             top_mem,
             login_item,
+            motion,
+            motion_items,
             procs: Procs::new(),
             menu_open: false,
             ticks: 0,
             anim: None,
+        }
+    }
+
+    fn sync_motion(&self) {
+        for it in &self.motion_items {
+            let on = Motion::from_tag(it.tag()) == self.motion;
+            it.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         }
     }
 
@@ -402,6 +479,17 @@ define_class!(
             NSWorkspace::sharedWorkspace().openURL(&url);
         }
 
+        #[unsafe(method(setMotion:))]
+        fn set_motion(&self, sender: &NSMenuItem) {
+            {
+                let mut st = self.ivars().borrow_mut();
+                st.motion = Motion::from_tag(sender.tag());
+                st.motion.save();
+                st.sync_motion();
+            }
+            self.retime_flaps();
+        }
+
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, _sender: Option<&AnyObject>) {
             if let Err(e) = login::set_enabled(!login::is_enabled()) {
@@ -425,6 +513,7 @@ define_class!(
                 let mut st = self.ivars().borrow_mut();
                 st.menu_open = true;
                 st.sync_login();
+                st.sync_motion();
             }
             self.refresh();
         }
@@ -492,7 +581,10 @@ impl Delegate {
     fn retime_flaps(&self) {
         let mut st = self.ivars().borrow_mut();
         // Nobody sees the bird while the display sleeps: don't pay for frames then.
-        let want = Bird::frame_interval(st.cpu).filter(|_| !display_asleep());
+        let want = match st.motion.min_interval() {
+            Some(floor) if !display_asleep() => Bird::frame_interval(st.cpu).map(|d| d.max(floor)),
+            _ => None,
+        };
         let current = st.anim.as_ref().map(|(_, d)| *d);
         match (want, current) {
             (None, None) => {}
