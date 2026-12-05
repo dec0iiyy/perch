@@ -12,13 +12,13 @@ pub fn is_enabled() -> bool {
     unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
 }
 
-/// Registers or unregisters the login item; returns the state it ended up in.
-pub fn set_enabled(enable: bool) -> Result<bool, String> {
+/// Registers or unregisters the login item.
+pub fn set_enabled(enable: bool) -> Result<(), String> {
     // SAFETY: as above.
     let service = unsafe { SMAppService::mainAppService() };
     // SAFETY: as above.
     let result = unsafe {
         if enable { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
     };
-    result.map(|()| enable).map_err(|e| e.localizedDescription().to_string())
+    result.map_err(|e| e.localizedDescription().to_string())
 }

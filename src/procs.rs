@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::mem::{self, MaybeUninit};
 use std::time::Instant;
 
+use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
 
 /// One row: an app (all processes inside one outermost `.app` bundle) or, outside
@@ -22,10 +23,28 @@ pub struct Group {
     /// Summed `phys_footprint` in bytes (what Activity Monitor calls Memory).
     pub mem: u64,
     /// Every process of the group.
-    pub pids: Vec<i32>,
+    pub procs: Vec<ProcId>,
     /// The app's main process (path is `<X>.app/Contents/MacOS/<exe>` of the outermost
     /// bundle), if any.
-    pub leader: Option<i32>,
+    pub leader: Option<ProcId>,
+}
+
+/// A process as it was sampled: a pid alone may belong to another process by the time the
+/// user picks Quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcId {
+    pid: i32,
+    /// `ri_proc_start_abstime` of the sampled process.
+    start: u64,
+}
+
+impl ProcId {
+    /// The pid, if it still names the sampled process and not a later one that reused it.
+    fn live_pid(self) -> Option<i32> {
+        // pid 0 and negative pids address process groups in kill(2), never hand them out.
+        let same = self.pid > 0 && rusage(self.pid)?.ri_proc_start_abstime == self.start;
+        same.then_some(self.pid)
+    }
 }
 
 /// What processes are grouped by.
@@ -147,16 +166,17 @@ impl Procs {
                 name: info.key.name().to_owned(),
                 cpu: elapsed_ns.map(|_| 0.0),
                 mem: 0,
-                pids: Vec::new(),
+                procs: Vec::new(),
                 leader: None,
             });
             if let (Some(total), Some(cpu)) = (&mut group.cpu, cpu) {
                 *total += cpu;
             }
             group.mem += s.mem;
-            group.pids.push(s.pid);
+            let id = ProcId { pid: s.pid, start: s.start };
+            group.procs.push(id);
             if info.is_leader {
-                group.leader = Some(s.pid);
+                group.leader = Some(id);
             }
         }
         let groups: Vec<Group> = groups.into_values().collect();
@@ -215,32 +235,30 @@ pub fn top_mem(groups: &[Group], n: usize) -> Vec<Group> {
 /// Graceful quit: asks the app to terminate if the leader is a running app, otherwise
 /// sends `SIGTERM` to every process of the group.
 pub fn quit(group: &Group) {
-    match group
-        .leader
-        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
-    {
+    match leader_app(group) {
         Some(app) => {
             app.terminate();
         }
-        None => signal_all(&group.pids, libc::SIGTERM),
+        None => signal_all(&group.procs, libc::SIGTERM),
     }
 }
 
 /// Force quit: `forceTerminate` on the leader app, plus `SIGKILL` to every process of
 /// the group.
 pub fn force_quit(group: &Group) {
-    if let Some(app) = group
-        .leader
-        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
-    {
+    if let Some(app) = leader_app(group) {
         app.forceTerminate();
     }
-    signal_all(&group.pids, libc::SIGKILL);
+    signal_all(&group.procs, libc::SIGKILL);
 }
 
-fn signal_all(pids: &[i32], signal: libc::c_int) {
-    // pid 0 and negative pids address process groups, never send to them.
-    for &pid in pids.iter().filter(|&&pid| pid > 0) {
+fn leader_app(group: &Group) -> Option<Retained<NSRunningApplication>> {
+    let pid = group.leader?.live_pid()?;
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+}
+
+fn signal_all(procs: &[ProcId], signal: libc::c_int) {
+    for pid in procs.iter().filter_map(|id| id.live_pid()) {
         // SAFETY: kill takes plain integers; a dead or foreign pid only yields an error.
         unsafe { libc::kill(pid, signal) };
     }
