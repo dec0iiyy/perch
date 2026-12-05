@@ -29,6 +29,13 @@ pub struct Group {
     pub leader: Option<ProcId>,
 }
 
+impl Group {
+    /// The pid of the app's main process, for looking up its icon.
+    pub fn leader_pid(&self) -> Option<i32> {
+        self.leader.map(|p| p.pid)
+    }
+}
+
 /// A process as it was sampled: a pid alone may belong to another process by the time the
 /// user picks Quit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,10 +136,7 @@ impl Procs {
         let now = Instant::now();
         let mut pids = mem::take(&mut self.pid_buf);
         list_pids(&mut pids);
-        let samples: Vec<ProcSample> = pids
-            .iter()
-            .filter_map(|&pid| self.sample_one(pid))
-            .collect();
+        let samples: Vec<ProcSample> = pids.iter().filter_map(|&pid| self.sample_one(pid)).collect();
         self.pid_buf = pids;
         let marks: HashMap<i32, CpuMark> = samples
             .iter()
@@ -173,7 +177,10 @@ impl Procs {
                 *total += cpu;
             }
             group.mem += s.mem;
-            let id = ProcId { pid: s.pid, start: s.start };
+            let id = ProcId {
+                pid: s.pid,
+                start: s.start,
+            };
             group.procs.push(id);
             if info.is_leader {
                 group.leader = Some(id);
@@ -217,10 +224,7 @@ impl Procs {
 /// Groups without CPU (`None`, i.e. the first sample after [`Procs::new`] or
 /// [`Procs::reset`]) are excluded, so this is empty until the second sample.
 pub fn top_cpu(groups: &[Group], n: usize) -> Vec<Group> {
-    let mut ranked: Vec<(f64, &Group)> = groups
-        .iter()
-        .filter_map(|g| g.cpu.map(|cpu| (cpu, g)))
-        .collect();
+    let mut ranked: Vec<(f64, &Group)> = groups.iter().filter_map(|g| g.cpu.map(|cpu| (cpu, g))).collect();
     ranked.sort_by(|(a, ga), (b, gb)| b.total_cmp(a).then_with(|| gb.mem.cmp(&ga.mem)));
     ranked.into_iter().take(n).map(|(_, g)| g.clone()).collect()
 }

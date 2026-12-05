@@ -15,8 +15,7 @@ use objc2_app_kit::{NSImage, NSStatusBarButton};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSString};
 use objc2_quartz_core::{
-    CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming, CATransaction,
-    kCAAnimationDiscrete,
+    CACurrentMediaTime, CAKeyframeAnimation, CALayer, CAMediaTiming, CATransaction, kCAAnimationDiscrete,
 };
 
 /// Frames per second the animation plays at speed 1.0; `set_fps` scales from here.
@@ -49,7 +48,10 @@ impl Runner {
         let layer = CALayer::layer();
         let bar_height = button.bounds().size.height;
         layer.setFrame(CGRect::new(
-            CGPoint::new(((item_width - width) / 2.0).round(), ((bar_height - height) / 2.0).round()),
+            CGPoint::new(
+                ((item_width - width) / 2.0).round(),
+                ((bar_height - height) / 2.0).round(),
+            ),
             CGSize::new(width, height),
         ));
         layer.setContentsScale(2.0);
@@ -85,7 +87,8 @@ impl Runner {
         animation.setRemovedOnCompletion(false);
         quietly(|| {
             self.layer.removeAllAnimations();
-            self.layer.addAnimation_forKey(&animation, Some(&NSString::from_str(KEY)));
+            self.layer
+                .addAnimation_forKey(&animation, Some(&NSString::from_str(KEY)));
         });
         self.set_fps(fps);
     }

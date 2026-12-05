@@ -1,6 +1,7 @@
 //! The app: two status items (the bird and the numbers), the dropdown menu and the timers.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use macmon::{Metrics, Sampler};
@@ -8,23 +9,24 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate,
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSMenuItem,
-    NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControlStateValueOff,
+    NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSRunningApplication, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_foundation::{
-    NSArray,
-    NSObject, NSObjectProtocol, NSRunLoop, NSUserDefaults, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
+    NSArray, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 
 use crate::bird::{BIRD_SIZE, Bird, Ink};
-use crate::runner::Runner;
 use crate::label::{Label, Level, Line, Seg};
 use crate::procs::{self, Group, Procs};
+use crate::runner::Runner;
+use crate::settings::{Motion, Settings, Show};
+use crate::style::{self, Style};
 use crate::{fmt, login};
 
-/// Fixed width of the bird item: a fixed length spares the menu bar a relayout per frame.
+/// Fixed width of the bird item: a fixed length spares the menu bar a relayout.
 const BIRD_ITEM_WIDTH: f64 = 30.0;
 /// Base timer period in seconds.
 const TICK_SECS: f64 = 1.0;
@@ -33,58 +35,10 @@ const CLOSED_EVERY: u64 = 2;
 /// Rows in each "Top" list.
 const TOP_ROWS: usize = 5;
 /// Longest process name shown in a row.
-const NAME_MAX: usize = 32;
-/// Animation timer is rebuilt only when the wanted frame time drifts this much (ratio).
+const NAME_MAX: usize = 28;
+/// The flap speed is changed only when the wanted frame time drifts this much (ratio).
 const RETIME_SLACK: f64 = 0.15;
 const ACTIVITY_MONITOR: &str = "/System/Applications/Utilities/Activity Monitor.app";
-
-/// How lively the bird is. Frames are played by Core Animation (see `runner`), so this is taste,
-/// not a CPU budget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Motion {
-    Smooth = 0,
-    Light = 1,
-    Off = 2,
-}
-
-impl Motion {
-    const ALL: [Self; 3] = [Self::Smooth, Self::Light, Self::Off];
-    const KEY: &str = "motion";
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Smooth => "Smooth (up to 12 fps)",
-            Self::Light => "Light (up to 5 fps)",
-            Self::Off => "Off",
-        }
-    }
-
-    /// Shortest frame time allowed, or None for no animation.
-    fn min_interval(self) -> Option<Duration> {
-        match self {
-            Self::Smooth => Some(Duration::ZERO),
-            Self::Light => Some(Duration::from_millis(200)),
-            Self::Off => None,
-        }
-    }
-
-    fn from_tag(tag: isize) -> Self {
-        Self::ALL.into_iter().find(|m| *m as isize == tag).unwrap_or(Self::Light)
-    }
-
-    fn load() -> Self {
-        let defaults = NSUserDefaults::standardUserDefaults();
-        let key = NSString::from_str(Self::KEY);
-        if defaults.objectForKey(&key).is_none() {
-            return Self::Smooth;
-        }
-        Self::from_tag(defaults.integerForKey(&key))
-    }
-
-    fn save(self) {
-        NSUserDefaults::standardUserDefaults().setInteger_forKey(self as isize, &NSString::from_str(Self::KEY));
-    }
-}
 
 /// Which "Top" list a process row belongs to; encoded into the menu item tag.
 #[derive(Debug, Clone, Copy)]
@@ -102,12 +56,28 @@ impl List {
         let list = if tag / 100 == 0 { Self::Cpu } else { Self::Mem };
         (list, (tag % 100) as usize)
     }
+
+    fn show(self) -> Show {
+        match self {
+            Self::Cpu => Show::TopCpu,
+            Self::Mem => Show::TopMemory,
+        }
+    }
 }
 
-/// A "Top" list: fixed menu slots plus the groups currently shown in them.
+/// A "Top" list: its header, fixed menu slots and the groups currently shown in them.
 struct Rows {
+    header: Retained<NSMenuItem>,
     items: Vec<Retained<NSMenuItem>>,
     shown: Vec<Group>,
+}
+
+/// Recent samples for the sparklines.
+#[derive(Default)]
+struct History {
+    cpu: VecDeque<f64>,
+    power: VecDeque<f64>,
+    memory: VecDeque<f64>,
 }
 
 pub struct State {
@@ -118,17 +88,22 @@ pub struct State {
     bird_item: Retained<NSStatusItem>,
     stats_item: Retained<NSStatusItem>,
     label: Label,
+    style: Style,
+    settings: Settings,
     menu: Retained<NSMenu>,
-    info: Vec<Retained<NSMenuItem>>,
+    details: Vec<(Show, Retained<NSMenuItem>)>,
     top_cpu: Rows,
     top_mem: Rows,
-    login_item: Retained<NSMenuItem>,
-    motion: Motion,
+    show_items: Vec<Retained<NSMenuItem>>,
     motion_items: Vec<Retained<NSMenuItem>>,
+    login_item: Retained<NSMenuItem>,
+    /// App icons by group name; a group without an app gets the generic one.
+    icons: HashMap<String, Retained<NSImage>>,
+    history: History,
     procs: Procs,
     menu_open: bool,
     ticks: u64,
-        runner: Runner,
+    runner: Runner,
     /// Frame time the bird flaps at; None while perched.
     flapping: Option<Duration>,
 }
@@ -145,17 +120,38 @@ fn item(mtm: MainThreadMarker, title: &str, action: Option<Sel>) -> Retained<NSM
     }
 }
 
+fn with_symbol(it: Retained<NSMenuItem>, symbol: &str) -> Retained<NSMenuItem> {
+    it.setImage(style::symbol(symbol).as_deref());
+    it
+}
+
 fn header(mtm: MainThreadMarker, title: &str) -> Retained<NSMenuItem> {
     NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(title), mtm)
+}
+
+fn submenu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    menu
+}
+
+fn on_off(on: bool) -> isize {
+    if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    }
 }
 
 /// One "Top" slot: a row whose submenu quits the group it shows.
 fn process_row(mtm: MainThreadMarker, list: List, row: usize) -> Retained<NSMenuItem> {
     let parent = item(mtm, "", None);
-    let sub = NSMenu::new(mtm);
-    sub.setAutoenablesItems(false);
-    for (title, action) in [("Quit", sel!(quitGroup:)), ("Force Quit", sel!(forceQuitGroup:))] {
-        let it = item(mtm, title, Some(action));
+    let sub = submenu(mtm);
+    for (title, action, symbol) in [
+        ("Quit", sel!(quitGroup:), "xmark.circle"),
+        ("Force Quit", sel!(forceQuitGroup:), "xmark.octagon"),
+    ] {
+        let it = with_symbol(item(mtm, title, Some(action)), symbol);
         it.setTag(list.tag(row));
         sub.addItem(&it);
     }
@@ -166,44 +162,65 @@ fn process_row(mtm: MainThreadMarker, list: List, row: usize) -> Retained<NSMenu
 
 impl State {
     fn new(mtm: MainThreadMarker) -> Self {
+        let settings = Settings::load();
+        let style = Style::new();
         let bar = NSStatusBar::systemStatusBar();
         // New status items appear to the left of older ones: numbers first, then the bird.
         let stats_item = bar.statusItemWithLength(NSVariableStatusItemLength);
         let bird_item = bar.statusItemWithLength(BIRD_ITEM_WIDTH);
 
-        let menu = NSMenu::new(mtm);
-        menu.setAutoenablesItems(false);
+        let menu = submenu(mtm);
+        let details: Vec<_> = Show::DETAILS
+            .into_iter()
+            .map(|show| {
+                let it = with_symbol(item(mtm, "", None), show.symbol());
+                it.setAttributedTitle(Some(&style.row(show.title(), "…", "", None)));
+                menu.addItem(&it);
+                (show, it)
+            })
+            .collect();
 
-        let info: Vec<_> = (0..INFO_LINES).map(|_| item(mtm, "…", None)).collect();
-        info.iter().for_each(|it| menu.addItem(it));
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-
-        let rows = |title: &str, list: List| {
-            menu.addItem(&header(mtm, title));
+        let rows = |list: List| {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let header = header(mtm, list.show().title());
+            menu.addItem(&header);
             let items: Vec<_> = (0..TOP_ROWS).map(|row| process_row(mtm, list, row)).collect();
             items.iter().for_each(|it| menu.addItem(it));
-            Rows { items, shown: Vec::new() }
+            Rows {
+                header,
+                items,
+                shown: Vec::new(),
+            }
         };
-        let top_cpu = rows("Top CPU", List::Cpu);
-        let top_mem = rows("Top memory", List::Mem);
+        let top_cpu = rows(List::Cpu);
+        let top_mem = rows(List::Mem);
 
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let motion = Motion::load();
-        let motion_menu = NSMenu::new(mtm);
-        motion_menu.setAutoenablesItems(false);
+        // Settings: everything the user can switch, one click away.
+        let settings_menu = submenu(mtm);
+        let mut show_items = Vec::new();
+        let mut toggles = |title: &str, shows: &[Show]| {
+            settings_menu.addItem(&header(mtm, title));
+            for &show in shows {
+                let it = with_symbol(item(mtm, show.title(), Some(sel!(toggleShow:))), show.symbol());
+                it.setTag(show.tag());
+                settings_menu.addItem(&it);
+                show_items.push(it);
+            }
+        };
+        toggles("Menu Bar", &Show::BAR);
+        toggles("Details", &Show::DETAILS);
+        toggles("Lists", &Show::LISTS);
+        settings_menu.addItem(&header(mtm, "Bird"));
         let motion_items: Vec<_> = Motion::ALL
             .into_iter()
             .map(|m| {
                 let it = item(mtm, m.title(), Some(sel!(setMotion:)));
                 it.setTag(m as isize);
-                motion_menu.addItem(&it);
+                settings_menu.addItem(&it);
                 it
             })
             .collect();
-        let motion_parent = item(mtm, "Animation", None);
-        motion_parent.setSubmenu(Some(&motion_menu));
-        menu.addItem(&motion_parent);
-        menu.addItem(&item(mtm, "Open Activity Monitor", Some(sel!(openActivityMonitor:))));
+        settings_menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login_item = if login::is_bundled() {
             item(mtm, "Launch at Login", Some(sel!(toggleLogin:)))
         } else {
@@ -211,49 +228,87 @@ impl State {
             it.setEnabled(false);
             it
         };
-        menu.addItem(&login_item);
+        settings_menu.addItem(&login_item);
+
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let quit = item(mtm, "Quit perch", Some(sel!(quitPerch:)));
+        let settings_item = with_symbol(item(mtm, "Settings", None), "gearshape");
+        settings_item.setSubmenu(Some(&settings_menu));
+        menu.addItem(&settings_item);
+        let monitor = item(mtm, "Activity Monitor", Some(sel!(openActivityMonitor:)));
+        monitor.setImage(Some(&style::row_icon(
+            &NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(ACTIVITY_MONITOR)),
+        )));
+        menu.addItem(&monitor);
+        let quit = with_symbol(item(mtm, "Quit perch", Some(sel!(quitPerch:))), "power");
         quit.setKeyEquivalent(&NSString::from_str("q"));
         menu.addItem(&quit);
 
         stats_item.setMenu(Some(&menu));
         bird_item.setMenu(Some(&menu));
 
-        let sampler = Sampler::new().map_err(|e| eprintln!("perch: no hardware metrics: {e}")).ok();
+        let sampler = Sampler::new()
+            .map_err(|e| eprintln!("perch: no hardware metrics: {e}"))
+            .ok();
         let mut bird = Bird::new(mtm);
         let button = bird_item.button(mtm).expect("a fresh status item has a button");
         bird.set_ink(ink_for(&button));
         let runner = Runner::new(&button, BIRD_ITEM_WIDTH, BIRD_SIZE.0, BIRD_SIZE.1);
         runner.show_still(bird.perched());
 
-        Self {
+        let state = Self {
             sampler,
             cpu: 0.0,
             bird,
             bird_item,
             stats_item,
             label: Label::new(),
+            style,
+            settings,
             menu,
-            info,
+            details,
             top_cpu,
             top_mem,
-            login_item,
-            motion,
+            show_items,
             motion_items,
+            login_item,
+            icons: HashMap::new(),
+            history: History::default(),
             procs: Procs::new(),
             menu_open: false,
             ticks: 0,
             runner,
             flapping: None,
-        }
+        };
+        state.apply_visibility();
+        state
     }
 
-    fn sync_motion(&self) {
-        for it in &self.motion_items {
-            let on = Motion::from_tag(it.tag()) == self.motion;
-            it.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    /// Ticks in the Settings submenu match the current choices.
+    fn sync_settings(&self) {
+        for it in &self.show_items {
+            let on = Show::from_tag(it.tag()).is_some_and(|s| self.settings.shows(s));
+            it.setState(on_off(on));
         }
+        for it in &self.motion_items {
+            it.setState(on_off(Motion::from_tag(it.tag()) == self.settings.motion));
+        }
+        self.login_item.setState(on_off(login::is_enabled()));
+    }
+
+    /// Hides what the user switched off.
+    fn apply_visibility(&self) {
+        for (show, it) in &self.details {
+            it.setHidden(!self.settings.shows(*show));
+        }
+        for (list, rows) in [(List::Cpu, &self.top_cpu), (List::Mem, &self.top_mem)] {
+            let on = self.settings.shows(list.show());
+            rows.header.setHidden(!on);
+            if !on {
+                rows.items.iter().for_each(|it| it.setHidden(true));
+            }
+        }
+        let any_bar = Show::BAR.into_iter().any(|s| self.settings.shows(s));
+        self.stats_item.setVisible(any_bar);
     }
 
     fn rows(&self, list: List) -> &Rows {
@@ -265,14 +320,23 @@ impl State {
 
     fn show_metrics(&mut self, mtm: MainThreadMarker, m: &Metrics) {
         self.cpu = f64::from(m.cpu_active_ratio);
-        if let Some(image) = self.label.render(top_line(m), bottom_line(m))
+        style::record(&mut self.history.cpu, self.cpu);
+        style::record(&mut self.history.power, f64::from(power(m)));
+        style::record(&mut self.history.memory, memory_ratio(m));
+
+        let (top, bottom) = bar_lines(m, &self.settings);
+        if let Some(image) = self.label.render(top, bottom)
             && let Some(button) = self.stats_item.button(mtm)
         {
             button.setImage(Some(&image));
         }
         if self.menu_open {
-            for (it, text) in self.info.iter().zip(info_lines(m)) {
-                it.setAttributedTitle(Some(&self.label.menu_line(&text)));
+            for (show, it) in &self.details {
+                if self.settings.shows(*show) {
+                    let (value, detail) = detail(*show, m);
+                    let spark = self.history.spark(*show);
+                    it.setAttributedTitle(Some(&self.style.row(show.title(), &value, &spark, detail.as_deref())));
+                }
             }
         }
     }
@@ -284,57 +348,89 @@ impl State {
         // re-ranking it then would put another app under a Quit the user is about to click.
         let held = self.menu.highlightedItem();
         let is_held = |rows: &Rows| held.as_ref().is_some_and(|h| rows.items.contains(h));
-        if !is_held(&self.top_cpu) {
+        if self.settings.shows(Show::TopCpu) && !is_held(&self.top_cpu) {
             let top = procs::top_cpu(&groups, TOP_ROWS);
-            fill_rows(&mut self.top_cpu, &self.label, top, |g| match g.cpu {
-                Some(cpu) => format!("{cpu:>6.1}%"),
-                None => "      …".to_owned(),
-            });
+            let cpu = |g: &Group| g.cpu.map_or_else(|| "…".to_owned(), |cpu| format!("{cpu:.1}%"));
+            self.top_cpu.fill(&self.style, &mut self.icons, top, cpu);
         }
-        if !is_held(&self.top_mem) {
+        if self.settings.shows(Show::TopMemory) && !is_held(&self.top_mem) {
             let top = procs::top_mem(&groups, TOP_ROWS);
-            fill_rows(&mut self.top_mem, &self.label, top, |g| format!("{:>7}", fmt::bytes(g.mem)));
+            self.top_mem
+                .fill(&self.style, &mut self.icons, top, |g| fmt::bytes(g.mem));
         }
-    }
-
-    fn sync_login(&self) {
-        let state = if login::is_enabled() { NSControlStateValueOn } else { NSControlStateValueOff };
-        self.login_item.setState(state);
     }
 }
 
-fn fill_rows(rows: &mut Rows, label: &Label, groups: Vec<Group>, value: impl Fn(&Group) -> String) {
-    for (i, it) in rows.items.iter().enumerate() {
-        match groups.get(i) {
-            Some(g) => {
-                let text = format!("{}  {}", value(g), fmt::clip(&g.name, NAME_MAX));
-                it.setAttributedTitle(Some(&label.menu_line(&text)));
-                it.setHidden(false);
+impl Rows {
+    /// Puts `groups` into the slots and hides the slots left over.
+    fn fill(
+        &mut self,
+        style: &Style,
+        icons: &mut HashMap<String, Retained<NSImage>>,
+        groups: Vec<Group>,
+        value: impl Fn(&Group) -> String,
+    ) {
+        for (i, it) in self.items.iter().enumerate() {
+            match groups.get(i) {
+                Some(g) => {
+                    let name = fmt::clip(&g.name, NAME_MAX);
+                    it.setAttributedTitle(Some(&style.row(&name, &value(g), "", None)));
+                    it.setImage(icon_for(icons, g));
+                    it.setHidden(false);
+                }
+                None => it.setHidden(true),
             }
-            None => it.setHidden(true),
         }
+        self.shown = groups;
     }
-    rows.shown = groups;
 }
 
-/// Menu bar, upper line: CPU load and power.
-fn top_line(m: &Metrics) -> Line {
+impl History {
+    /// Sparkline for a detail row, empty for rows without one.
+    fn spark(&self, show: Show) -> String {
+        match show {
+            Show::Cpu => style::sparkline(&self.cpu, 1.0),
+            Show::Memory => style::sparkline(&self.memory, 1.0),
+            Show::Power => style::sparkline(&self.power, self.power.iter().copied().fold(1.0, f64::max)),
+            _ => String::new(),
+        }
+    }
+}
+
+/// The group's app icon, looked up once per name.
+fn icon_for<'a>(icons: &'a mut HashMap<String, Retained<NSImage>>, g: &Group) -> Option<&'a NSImage> {
+    if !icons.contains_key(&g.name) {
+        let icon = g
+            .leader_pid()
+            .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+            .and_then(|app| app.icon())
+            .map(|icon| style::row_icon(&icon))
+            .or_else(|| style::symbol("gearshape.2"))?;
+        icons.insert(g.name.clone(), icon);
+    }
+    icons.get(&g.name).map(|i| &**i)
+}
+
+fn memory_ratio(m: &Metrics) -> f64 {
+    let mem = &m.memory;
+    if mem.ram_total > 0 {
+        mem.ram_usage as f64 / mem.ram_total as f64
+    } else {
+        0.0
+    }
+}
+
+/// The two lines next to the bird: CPU and power on top, memory and temperature below, each
+/// only when switched on.
+fn bar_lines(m: &Metrics, settings: &Settings) -> (Line, Line) {
     let cpu = f64::from(m.cpu_active_ratio) * 100.0;
     let watts = f64::from(power(m));
-    let watts_text = if watts < 10.0 { format!("{watts:>4.1}W") } else { format!("{watts:>4.0}W") };
-    [
-        Seg::new("C", Level::Neutral),
-        Seg::new(format!("{cpu:>4.0}%"), Level::of(cpu, 40.0, 70.0)),
-        Seg::new(" ", Level::Neutral),
-        Seg::new(watts_text, Level::of(watts, 10.0, 20.0)),
-    ]
-}
-
-/// Menu bar, lower line: memory (colored by the kernel's pressure, not by percent) and temperature.
-fn bottom_line(m: &Metrics) -> Line {
-    let mem = &m.memory;
-    let used = if mem.ram_total > 0 { mem.ram_usage as f64 / mem.ram_total as f64 * 100.0 } else { 0.0 };
-    let pressure = match mem.pressure_level {
+    let watts_text = if watts < 10.0 {
+        format!("{watts:>4.1}W")
+    } else {
+        format!("{watts:>4.0}W")
+    };
+    let pressure = match m.memory.pressure_level {
         Some(0) => Level::Good,
         Some(1) => Level::Warn,
         Some(_) => Level::Crit,
@@ -344,12 +440,38 @@ fn bottom_line(m: &Metrics) -> Line {
         Some(t) => Seg::new(format!("{t:>4.0}°"), Level::of(f64::from(t), 60.0, 80.0)),
         None => Seg::new("   —°", Level::Neutral),
     };
-    [
-        Seg::new("M", Level::Neutral),
-        Seg::new(format!("{used:>4.0}%"), pressure),
-        Seg::new(" ", Level::Neutral),
-        temp,
-    ]
+
+    let line = |first: Option<[Seg; 2]>, second: Option<Seg>| {
+        let mut line: Line = first.into_iter().flatten().collect();
+        if let Some(seg) = second {
+            if !line.is_empty() {
+                line.push(Seg::new(" ", Level::Neutral));
+            }
+            line.push(seg);
+        }
+        line
+    };
+    let top = line(
+        settings.shows(Show::BarCpu).then(|| {
+            [
+                Seg::new("C", Level::Neutral),
+                Seg::new(format!("{cpu:>4.0}%"), Level::of(cpu, 40.0, 70.0)),
+            ]
+        }),
+        settings
+            .shows(Show::BarPower)
+            .then(|| Seg::new(watts_text, Level::of(watts, 10.0, 20.0))),
+    );
+    let bottom = line(
+        settings.shows(Show::BarMemory).then(|| {
+            [
+                Seg::new("M", Level::Neutral),
+                Seg::new(format!("{:>4.0}%", memory_ratio(m) * 100.0), pressure),
+            ]
+        }),
+        settings.shows(Show::BarTemp).then_some(temp),
+    );
+    (top, bottom)
 }
 
 /// Whole-system power when macOS reports it, else the chip's.
@@ -357,51 +479,76 @@ fn power(m: &Metrics) -> f32 {
     if m.sys_power > 0.0 { m.sys_power } else { m.chip_power }
 }
 
-/// Detail lines at the top of the dropdown.
-const INFO_LINES: usize = 8;
+/// `f(value)`, or a dash when macOS doesn't report it.
+fn or_dash<T>(value: Option<T>, f: impl FnOnce(T) -> String) -> String {
+    value.map_or_else(|| "—".to_owned(), f)
+}
 
-fn info_lines(m: &Metrics) -> [String; INFO_LINES] {
+/// Value and the small second line of one detail row.
+fn detail(show: Show, m: &Metrics) -> (String, Option<String>) {
     let pct = |r: f32| f64::from(r) * 100.0;
-    let tiers: Vec<String> = m
-        .cpu_tiers
-        .iter()
-        .map(|t| format!("{} {:>3.0}% {}", t.label, pct(t.active_ratio), fmt::ghz(t.freq_mhz)))
-        .collect();
-    let mem = &m.memory;
-    let pressure = mem.pressure_percent.map_or_else(|| "—".to_owned(), |p| format!("{p}%"));
-    let temp = |t: Option<f32>| t.map_or_else(|| "—".to_owned(), |t| format!("{t:.0}°"));
-    let fans: Vec<String> = m.fans.iter().map(|f| format!("{} rpm", f.rpm)).collect();
-    let fans = if fans.is_empty() { String::new() } else { format!("   fans {}", fans.join(" · ")) };
-    let rate = |r: Option<u64>| r.map_or_else(|| "—".to_owned(), fmt::rate);
-    let battery = match (m.battery_percent, m.battery_charging, m.battery_plugged) {
-        (Some(p), Some(true), _) => format!("{p}% charging"),
-        (Some(p), _, Some(true)) => format!("{p}% plugged in"),
-        (Some(p), _, _) => format!("{p}% on battery"),
-        _ => "none".to_owned(),
-    };
-    let uptime = m.uptime.map_or_else(|| "—".to_owned(), fmt::uptime);
-    [
-        format!("CPU     {:>3.0}%   {}", pct(m.cpu_active_ratio), tiers.join("   ")),
-        format!("GPU     {:>3.0}%   {}", pct(m.gpu_active_ratio), fmt::ghz(m.gpu_freq_mhz)),
-        format!(
-            "Power   {}   CPU {} · GPU {} · ANE {}",
+    let rate = |r| or_dash(r, fmt::rate);
+    let temp = |t| or_dash(t, |t| format!("{t:.0}°"));
+    match show {
+        Show::Cpu => {
+            let tiers: Vec<String> = m
+                .cpu_tiers
+                .iter()
+                .map(|t| format!("{} {:.0}% · {}", t.label, pct(t.active_ratio), fmt::ghz(t.freq_mhz)))
+                .collect();
+            (format!("{:.0}%", pct(m.cpu_active_ratio)), Some(tiers.join("    ")))
+        }
+        Show::Gpu => (
+            format!("{:.0}%", pct(m.gpu_active_ratio)),
+            Some(fmt::ghz(m.gpu_freq_mhz)),
+        ),
+        Show::Power => (
             fmt::watts(power(m)),
-            fmt::watts(m.cpu_power),
-            fmt::watts(m.gpu_power),
-            fmt::watts(m.ane_power),
+            Some(format!(
+                "CPU {} · GPU {} · ANE {}",
+                fmt::watts(m.cpu_power),
+                fmt::watts(m.gpu_power),
+                fmt::watts(m.ane_power)
+            )),
         ),
-        format!(
-            "Memory  {} of {}   pressure {}   swap {}",
-            fmt::bytes(mem.ram_usage),
-            fmt::bytes(mem.ram_total),
-            pressure,
-            fmt::bytes(mem.swap_usage),
-        ),
-        format!("Temp    CPU {}   GPU {}{}", temp(m.temp.cpu_temp_avg), temp(m.temp.gpu_temp_avg), fans),
-        format!("Network ↓ {}   ↑ {}", rate(m.net_in), rate(m.net_out)),
-        format!("Disk    read {}   write {}", rate(m.disk_read), rate(m.disk_write)),
-        format!("Battery {battery}   up {uptime}"),
-    ]
+        Show::Memory => {
+            let mem = &m.memory;
+            (
+                format!("{:.0}%", memory_ratio(m) * 100.0),
+                Some(format!(
+                    "{} of {} · pressure {} · swap {}",
+                    fmt::bytes(mem.ram_usage),
+                    fmt::bytes(mem.ram_total),
+                    or_dash(mem.pressure_percent, |p| format!("{p}%")),
+                    fmt::bytes(mem.swap_usage)
+                )),
+            )
+        }
+        Show::Temp => {
+            let mut parts = vec![format!("GPU {}", temp(m.temp.gpu_temp_avg))];
+            if !m.fans.is_empty() {
+                let fans: Vec<String> = m.fans.iter().map(|f| format!("{} rpm", f.rpm)).collect();
+                parts.push(format!("fans {}", fans.join(", ")));
+            }
+            (temp(m.temp.cpu_temp_avg), Some(parts.join(" · ")))
+        }
+        Show::Network => (format!("↓ {}   ↑ {}", rate(m.net_in), rate(m.net_out)), None),
+        Show::Disk => (format!("R {}   W {}", rate(m.disk_read), rate(m.disk_write)), None),
+        Show::Battery => {
+            let state = match (m.battery_charging, m.battery_plugged) {
+                (Some(true), _) => "charging",
+                (_, Some(true)) => "plugged in",
+                (Some(_), _) => "on battery",
+                _ => "no battery",
+            };
+            (
+                or_dash(m.battery_percent, |p| format!("{p}%")),
+                Some(format!("{state} · up {}", or_dash(m.uptime, fmt::uptime))),
+            )
+        }
+        // Menu bar and list toggles have no detail row.
+        _ => (String::new(), None),
+    }
 }
 
 /// Ink that reads on the menu bar `button` sits on.
@@ -411,7 +558,16 @@ fn ink_for(button: &NSStatusBarButton) -> Ink {
     let best = button.effectiveAppearance().bestMatchFromAppearancesWithNames(&names);
     // SAFETY: as above.
     let dark = unsafe { NSAppearanceNameDarkAqua };
-    if best.is_some_and(|name| &*name == dark) { Ink::Light } else { Ink::Dark }
+    if best.is_some_and(|name| &*name == dark) {
+        Ink::Light
+    } else {
+        Ink::Dark
+    }
+}
+
+/// Frames per second for a frame time.
+fn fps(frame: Duration) -> f64 {
+    1.0 / frame.as_secs_f64()
 }
 
 fn display_asleep() -> bool {
@@ -471,13 +627,25 @@ define_class!(
             NSWorkspace::sharedWorkspace().openURL(&url);
         }
 
+        #[unsafe(method(toggleShow:))]
+        fn toggle_show(&self, sender: &NSMenuItem) {
+            let Some(what) = Show::from_tag(sender.tag()) else { return };
+            {
+                let mut st = self.ivars().borrow_mut();
+                st.settings.flip(what);
+                st.apply_visibility();
+                st.sync_settings();
+                st.label.invalidate();
+            }
+            self.refresh();
+        }
+
         #[unsafe(method(setMotion:))]
         fn set_motion(&self, sender: &NSMenuItem) {
             {
                 let mut st = self.ivars().borrow_mut();
-                st.motion = Motion::from_tag(sender.tag());
-                st.motion.save();
-                st.sync_motion();
+                st.settings.set_motion(Motion::from_tag(sender.tag()));
+                st.sync_settings();
             }
             self.retime_flaps();
         }
@@ -487,7 +655,7 @@ define_class!(
             if let Err(e) = login::set_enabled(!login::is_enabled()) {
                 eprintln!("perch: launch at login: {e}");
             }
-            self.ivars().borrow().sync_login();
+            self.ivars().borrow().sync_settings();
         }
 
         #[unsafe(method(quitPerch:))]
@@ -504,8 +672,7 @@ define_class!(
             {
                 let mut st = self.ivars().borrow_mut();
                 st.menu_open = true;
-                st.sync_login();
-                st.sync_motion();
+                st.sync_settings();
             }
             self.refresh();
         }
@@ -538,9 +705,8 @@ impl Delegate {
     fn repeat(&self, secs: f64, sel: Sel) -> Retained<NSTimer> {
         // SAFETY: the target is self, which lives for the whole process, and `sel` is one of our
         // `...:(NSTimer *)` methods.
-        let timer = unsafe {
-            NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(secs, self, sel, None, true)
-        };
+        let timer =
+            unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(secs, self, sel, None, true) };
         timer.setTolerance(secs * 0.1);
         // SAFETY: NSRunLoopCommonModes is an immutable Foundation constant.
         unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
@@ -563,7 +729,7 @@ impl Delegate {
                 && st.bird.set_ink(ink_for(&button))
             {
                 match st.flapping {
-                    Some(frame) => st.runner.play(st.bird.flaps(), 1.0 / frame.as_secs_f64()),
+                    Some(frame) => st.runner.play(st.bird.flaps(), fps(frame)),
                     None => st.runner.show_still(st.bird.perched()),
                 }
             }
@@ -575,16 +741,17 @@ impl Delegate {
     fn retime_flaps(&self) {
         let mut st = self.ivars().borrow_mut();
         // Nobody sees the bird while the display sleeps.
-        let want = match st.motion.min_interval() {
+        let want = match st.settings.motion.min_interval() {
             Some(floor) if !display_asleep() => Bird::frame_interval(st.cpu).map(|d| d.max(floor)),
             _ => None,
         };
-        let fps = |d: Duration| 1.0 / d.as_secs_f64();
         match (want, st.flapping) {
             (None, None) => {}
             (None, Some(_)) => st.runner.show_still(st.bird.perched()),
             (Some(want), None) => st.runner.play(st.bird.flaps(), fps(want)),
-            (Some(want), Some(cur)) if (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK => return,
+            (Some(want), Some(cur)) if (want.as_secs_f64() / cur.as_secs_f64() - 1.0).abs() < RETIME_SLACK => {
+                return;
+            }
             (Some(want), Some(_)) => st.runner.set_fps(fps(want)),
         }
         st.flapping = want;

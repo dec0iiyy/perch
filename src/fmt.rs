@@ -35,7 +35,11 @@ pub fn uptime(secs: u64) -> String {
 
 /// `6.8 W` below ten watts, `14 W` above.
 pub fn watts(w: f32) -> String {
-    if w < 10.0 { format!("{w:.1} W") } else { format!("{w:.0} W") }
+    if w < 10.0 {
+        format!("{w:.1} W")
+    } else {
+        format!("{w:.0} W")
+    }
 }
 
 /// `3.2 GHz` from MHz.

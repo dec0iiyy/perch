@@ -8,6 +8,8 @@ mod label;
 mod login;
 mod procs;
 mod runner;
+mod settings;
+mod style;
 
 use std::path::Path;
 

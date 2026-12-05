@@ -18,7 +18,11 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
     let service = unsafe { SMAppService::mainAppService() };
     // SAFETY: as above.
     let result = unsafe {
-        if enable { service.registerAndReturnError() } else { service.unregisterAndReturnError() }
+        if enable {
+            service.registerAndReturnError()
+        } else {
+            service.unregisterAndReturnError()
+        }
     };
     result.map_err(|e| e.localizedDescription().to_string())
 }

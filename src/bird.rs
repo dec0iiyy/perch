@@ -11,9 +11,8 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSAffineTransformNSAppKitAdditions, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep,
-    NSColor, NSCompositingOperation, NSGraphicsContext, NSImage, NSImageInterpolation,
-    NSLineCapStyle, NSLineJoinStyle,
+    NSAffineTransformNSAppKitAdditions, NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSColor,
+    NSCompositingOperation, NSGraphicsContext, NSImage, NSImageInterpolation, NSLineCapStyle, NSLineJoinStyle,
 };
 use objc2_foundation::{NSAffineTransform, NSDictionary, NSPoint, NSRect, NSSize};
 
@@ -161,7 +160,10 @@ impl Frames {
             .iter()
             .map(|&pose| render(&color, || draw_flying(pose)))
             .collect();
-        Self { perched: render(&color, draw_perched), flaps }
+        Self {
+            perched: render(&color, draw_perched),
+            flaps,
+        }
     }
 }
 
@@ -176,7 +178,11 @@ pub struct Bird {
 impl Bird {
     /// Pre-renders every frame in both inks. Main thread only.
     pub fn new(_mtm: MainThreadMarker) -> Self {
-        Self { dark: Frames::new(Ink::Dark), light: Frames::new(Ink::Light), ink: Ink::Dark }
+        Self {
+            dark: Frames::new(Ink::Dark),
+            light: Frames::new(Ink::Light),
+            ink: Ink::Dark,
+        }
     }
 
     fn frames_ref(&self) -> &Frames {
@@ -276,10 +282,8 @@ fn png_bytes(image: &NSImage) -> io::Result<Vec<u8>> {
     let tiff = image.TIFFRepresentation().ok_or_else(encode_error)?;
     let bitmap = NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(encode_error)?;
     // SAFETY: an empty dictionary trivially has keys and values of the expected types.
-    let png = unsafe {
-        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-    }
-    .ok_or_else(encode_error)?;
+    let png = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }
+        .ok_or_else(encode_error)?;
     Ok(png.to_vec())
 }
 
