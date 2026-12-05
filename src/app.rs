@@ -16,7 +16,7 @@ use objc2_foundation::{
 };
 
 use crate::bird::Bird;
-use crate::label::{Label, Level, Seg, menu_line};
+use crate::label::{Label, Level, Line, Seg};
 use crate::procs::{self, Group, Procs};
 use crate::{fmt, login};
 
@@ -182,26 +182,36 @@ impl State {
 
     fn show_metrics(&mut self, mtm: MainThreadMarker, m: &Metrics) {
         self.cpu = f64::from(m.cpu_active_ratio);
-        let image = self.label.render(&top_line(m), &bottom_line(m));
-        if let Some(button) = self.stats_item.button(mtm) {
+        if let Some(image) = self.label.render(top_line(m), bottom_line(m))
+            && let Some(button) = self.stats_item.button(mtm)
+        {
             button.setImage(Some(&image));
         }
         if self.menu_open {
             for (it, text) in self.info.iter().zip(info_lines(m)) {
-                it.setAttributedTitle(Some(&menu_line(&text, false)));
+                it.setAttributedTitle(Some(&self.label.menu_line(&text)));
             }
         }
     }
 
     fn show_processes(&mut self) {
+        // Always sample, so the CPU deltas stay one tick long.
         let groups = self.procs.sample();
-        fill_rows(&mut self.top_cpu, procs::top_cpu(&groups, TOP_ROWS), |g| match g.cpu {
-            Some(cpu) => format!("{cpu:>6.1}%"),
-            None => "      …".to_owned(),
-        });
-        fill_rows(&mut self.top_mem, procs::top_mem(&groups, TOP_ROWS), |g| {
-            format!("{:>7}", fmt::bytes(g.mem))
-        });
+        // A list stays as it is while the pointer is on one of its rows (or in a row's submenu):
+        // re-ranking it then would put another app under a Quit the user is about to click.
+        let held = self.menu.highlightedItem();
+        let is_held = |rows: &Rows| held.as_ref().is_some_and(|h| rows.items.contains(h));
+        if !is_held(&self.top_cpu) {
+            let top = procs::top_cpu(&groups, TOP_ROWS);
+            fill_rows(&mut self.top_cpu, &self.label, top, |g| match g.cpu {
+                Some(cpu) => format!("{cpu:>6.1}%"),
+                None => "      …".to_owned(),
+            });
+        }
+        if !is_held(&self.top_mem) {
+            let top = procs::top_mem(&groups, TOP_ROWS);
+            fill_rows(&mut self.top_mem, &self.label, top, |g| format!("{:>7}", fmt::bytes(g.mem)));
+        }
     }
 
     fn sync_login(&self) {
@@ -210,12 +220,12 @@ impl State {
     }
 }
 
-fn fill_rows(rows: &mut Rows, groups: Vec<Group>, value: impl Fn(&Group) -> String) {
+fn fill_rows(rows: &mut Rows, label: &Label, groups: Vec<Group>, value: impl Fn(&Group) -> String) {
     for (i, it) in rows.items.iter().enumerate() {
         match groups.get(i) {
             Some(g) => {
                 let text = format!("{}  {}", value(g), fmt::clip(&g.name, NAME_MAX));
-                it.setAttributedTitle(Some(&menu_line(&text, false)));
+                it.setAttributedTitle(Some(&label.menu_line(&text)));
                 it.setHidden(false);
             }
             None => it.setHidden(true),
@@ -225,11 +235,11 @@ fn fill_rows(rows: &mut Rows, groups: Vec<Group>, value: impl Fn(&Group) -> Stri
 }
 
 /// Menu bar, upper line: CPU load and power.
-fn top_line(m: &Metrics) -> Vec<Seg> {
+fn top_line(m: &Metrics) -> Line {
     let cpu = f64::from(m.cpu_active_ratio) * 100.0;
     let watts = f64::from(power(m));
     let watts_text = if watts < 10.0 { format!("{watts:>4.1}W") } else { format!("{watts:>4.0}W") };
-    vec![
+    [
         Seg::new("C", Level::Neutral),
         Seg::new(format!("{cpu:>4.0}%"), Level::of(cpu, 40.0, 70.0)),
         Seg::new(" ", Level::Neutral),
@@ -238,7 +248,7 @@ fn top_line(m: &Metrics) -> Vec<Seg> {
 }
 
 /// Menu bar, lower line: memory (colored by the kernel's pressure, not by percent) and temperature.
-fn bottom_line(m: &Metrics) -> Vec<Seg> {
+fn bottom_line(m: &Metrics) -> Line {
     let mem = &m.memory;
     let used = if mem.ram_total > 0 { mem.ram_usage as f64 / mem.ram_total as f64 * 100.0 } else { 0.0 };
     let pressure = match mem.pressure_level {
@@ -251,7 +261,7 @@ fn bottom_line(m: &Metrics) -> Vec<Seg> {
         Some(t) => Seg::new(format!("{t:>4.0}°"), Level::of(f64::from(t), 60.0, 80.0)),
         None => Seg::new("   —°", Level::Neutral),
     };
-    vec![
+    [
         Seg::new("M", Level::Neutral),
         Seg::new(format!("{used:>4.0}%"), pressure),
         Seg::new(" ", Level::Neutral),
@@ -337,7 +347,7 @@ define_class!(
             let due = {
                 let mut st = self.ivars().borrow_mut();
                 st.ticks += 1;
-                st.menu_open || st.ticks % CLOSED_EVERY == 0
+                st.menu_open || st.ticks.is_multiple_of(CLOSED_EVERY)
             };
             if due {
                 self.refresh();

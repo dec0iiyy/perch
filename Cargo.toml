@@ -4,9 +4,21 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+block2 = "0.6"
 libc = "0.2"
 macmon = { version = "0.12", default-features = false }
 objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "block2", "libc", "objc2-core-foundation",
+    "NSAffineTransform", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep",
+    "NSButton", "NSCell", "NSColor", "NSControl", "NSFont", "NSFontDescriptor", "NSGraphics",
+    "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder",
+    "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing",
+    "NSView", "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation",
+    "NSAffineTransform", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSError",
+    "NSEnumerator", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer", "NSURL",
+] }
 objc2-service-management = "0.3"
